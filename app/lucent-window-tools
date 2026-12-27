@@ -13,7 +13,8 @@
 # stop-daemon   stop lucent-edge-snap.
 #
 # buttons-left    put the titlebar close, maximize and minimize buttons on the left
-#                 of floating windows (a marked block at the end of bindings.lua).
+#                 of floating windows (a marked block at the end of bindings.lua
+#                 that applies the alignment after Omarchy's own titlebar setup).
 # buttons-right   remove that block, so the buttons are back on the right, and
 #                 record the choice in ~/.local/share/lucent/buttons-right.
 # buttons-status  print "left" or "right".
@@ -227,8 +228,23 @@ LUA
     cat >>"$BINDINGS_LUA" <<LUA
 
 $BUTTONS_BEGIN
-if hl and hl.plugin and hl.plugin.hyprbars then
-  hl.config({ plugin = { hyprbars = { bar_buttons_alignment = "left" } } })
+-- Omarchy loads its titlebar plugin and sets bar_buttons_alignment = "right"
+-- from workspace modes, which run after this file, and the plugin is not loaded
+-- yet while this file runs. Apply the left alignment once the whole config has
+-- loaded ("config.reloaded" fires at the end of every config load), with a short
+-- timer as a second chance.
+do
+  local function lucent_buttons_left()
+    if hl and hl.config and hl.plugin and hl.plugin.hyprbars then
+      pcall(hl.config, { plugin = { hyprbars = { bar_buttons_alignment = "left" } } })
+    end
+  end
+  if hl and hl.on then
+    pcall(hl.on, "config.reloaded", lucent_buttons_left)
+  end
+  if hl and hl.timer then
+    pcall(hl.timer, lucent_buttons_left, { timeout = 200, type = "oneshot" })
+  end
 end
 $BUTTONS_END
 LUA
