@@ -7,8 +7,10 @@
 #
 #   - Shell surfaces synced as per-section overrides so new upstream keys survive
 #   - Optional boot splash & login emblem (--with-boot, asks for sudo)
+#   - Inter / JetBrains Mono typography via fontconfig, GTK 3/4 polish, optional packages (--install-deps)
+#   - Window Snapping & Edge-Drag, same-app cycling, show desktop and emoji picker shortcut (on by default)
 #
-# Usage: ./install.sh [lucent-dark|lucent-light] [--tiling] [--icons lucent|lucent-glass] [--no-apply] [--with-boot]
+# Usage: ./install.sh [lucent-dark|lucent-light] [--tiling] [--icons lucent|lucent-glass] [--no-apply] [--with-boot] [--install-deps]
 set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -17,6 +19,7 @@ ICON_CHOICE="lucent"
 ENABLE_FLOATING=1
 APPLY_SETTINGS=1
 WITH_BOOT=0
+INSTALL_DEPS=0
 
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -35,8 +38,9 @@ while [[ $# -gt 0 ]]; do
       ;;
     --no-apply) APPLY_SETTINGS=0; shift ;;
     --with-boot) WITH_BOOT=1; shift ;;
+    --install-deps) INSTALL_DEPS=1; shift ;;
     -h|--help)
-      echo "Usage: ./install.sh [lucent-dark|lucent-light] [--tiling] [--icons lucent|lucent-glass] [--no-apply] [--with-boot]"
+      echo "Usage: ./install.sh [lucent-dark|lucent-light] [--tiling] [--icons lucent|lucent-glass] [--no-apply] [--with-boot] [--install-deps]"
       exit 0
       ;;
     *)
@@ -104,6 +108,85 @@ rm -rf "$SHARE_DEST/boot"
 cp -r "$HERE/boot" "$SHARE_DEST/"
 install -m 755 "$HERE/install-boot.sh" "$SHARE_DEST/install-boot.sh"
 echo "    Installed $BIN_DEST/lucent-auto-theme and $SHARE_DEST"
+
+echo "==> Installing Lucent typography, GTK polish and gesture helpers..."
+install -m 755 "$HERE/app/lucent-apply-gtk" "$BIN_DEST/lucent-apply-gtk"
+install -m 755 "$HERE/app/lucent-gestures" "$BIN_DEST/lucent-gestures"
+mkdir -p "$SHARE_DEST/gtk"
+for css in lucent-dark-gtk4 lucent-light-gtk4 lucent-dark-gtk3 lucent-light-gtk3; do
+  install -m 644 "$HERE/assets/gtk/$css.css" "$SHARE_DEST/gtk/$css.css"
+done
+install -m 644 "$HERE/assets/hypr/lucent-input.lua" "$SHARE_DEST/lucent-input.lua"
+FONTCONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig/conf.d"
+mkdir -p "$FONTCONFIG_DIR"
+install -m 644 "$HERE/assets/fontconfig/99-lucent-fonts.conf" "$FONTCONFIG_DIR/99-lucent-fonts.conf"
+if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi
+HOOK_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/hooks/theme-set.d"
+mkdir -p "$HOOK_DIR"
+install -m 755 "$HERE/assets/hooks/lucent-gtk" "$HOOK_DIR/lucent-gtk"
+echo "    Installed $FONTCONFIG_DIR/99-lucent-fonts.conf"
+echo "    Installed $BIN_DEST/lucent-apply-gtk, $BIN_DEST/lucent-gestures and the theme-set hook"
+
+# Optional packages come only from the official Arch repositories and are never
+# bundled. Without --install-deps a plain ./install.sh only prints a tip, so it
+# never stops on a sudo prompt.
+# Compare whole family names from a captured list, so pipefail never sees a SIGPIPE.
+fc_has_family() {
+  local families
+  command -v fc-list >/dev/null 2>&1 || return 1
+  families="$(fc-list : family 2>/dev/null | tr ',' '\n' | sed 's/^ *//; s/ *$//')"
+  grep -qiE -- "$1" <<<"$families"
+}
+optional_pkg_installed() {
+  local pkg="$1"
+  if command -v pacman >/dev/null 2>&1 && pacman -Qq "$pkg" >/dev/null 2>&1; then return 0; fi
+  case "$pkg" in
+    inter-font) fc_has_family '^Inter$' ;;
+    ttf-jetbrains-mono-nerd) fc_has_family '^JetBrainsMono Nerd Font$' ;;
+    bibata-cursor-theme) [[ -d /usr/share/icons/Bibata-Modern-Classic || -d /usr/share/icons/Bibata-Modern-Ice ]] ;;
+    sushi) command -v sushi >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
+missing_pkgs=()
+for pkg in inter-font ttf-jetbrains-mono-nerd bibata-cursor-theme sushi; do
+  optional_pkg_installed "$pkg" || missing_pkgs+=("$pkg")
+done
+if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
+  if [[ $INSTALL_DEPS -eq 1 ]] && command -v pacman >/dev/null 2>&1; then
+    echo "    Installing optional packages: ${missing_pkgs[*]}"
+    if [[ $(id -u) -eq 0 ]]; then
+      pacman -S --needed --noconfirm "${missing_pkgs[@]}" || echo "    [skip] optional packages not installed"
+    elif command -v sudo >/dev/null 2>&1; then
+      sudo pacman -S --needed --noconfirm "${missing_pkgs[@]}" || echo "    [skip] optional packages not installed"
+    else
+      echo "    [skip] sudo not available; install with: pacman -S --needed ${missing_pkgs[*]}"
+    fi
+    command -v fc-cache >/dev/null 2>&1 && fc-cache -f >/dev/null 2>&1 || true
+  else
+    echo "    [tip] Optional packages not installed: ${missing_pkgs[*]}"
+    echo "          Add them with: sudo pacman -S --needed ${missing_pkgs[*]}   (or re-run ./install.sh --install-deps)"
+  fi
+else
+  echo "    [ok] Optional packages present (Inter, JetBrains Mono, Bibata cursor, sushi)"
+fi
+
+echo "==> Installing Lucent window tools..."
+for helper in lucent-snap lucent-edge-snap lucent-cycle-app lucent-show-desktop lucent-emoji lucent-window-tools; do
+  install -m 755 "$HERE/app/$helper" "$BIN_DEST/$helper"
+done
+install -m 644 "$HERE/assets/hypr/lucent-bindings.lua" "$SHARE_DEST/lucent-bindings.lua"
+# Window Snapping & Edge-Drag is on by default. Someone who turned it off in
+# Lucent Settings keeps it off when re-installing or updating.
+WINDOW_TOOLS_OPT_OUT="$SHARE_DEST/window-tools.disabled"
+if [[ -f $WINDOW_TOOLS_OPT_OUT ]]; then
+  echo "    [keep] Window Snapping & Edge-Drag stays off (turned off earlier)"
+elif "$BIN_DEST/lucent-window-tools" enable --no-reload >/dev/null 2>&1; then
+  echo "    [ok] Window Snapping & Edge-Drag enabled (toggle it in Lucent Settings)"
+else
+  echo "    [skip] Window Snapping & Edge-Drag not enabled"
+fi
+echo "    Touchpad Gestures & Natural Scroll stay opt-in (lucent-gestures enable)"
 
 echo "==> Installing Lucent Settings GUI..."
 install -m 755 "$HERE/app/lucent-settings" "$BIN_DEST/lucent-settings"
@@ -192,6 +275,15 @@ elif command -v omarchy >/dev/null 2>&1; then
   run_step "Dock background: glassy" omarchy dock background glassy
 fi
 
+# GTK polish follows the theme that is active now; the theme-set hook keeps it in sync.
+if [[ -x $BIN_DEST/lucent-apply-gtk ]]; then
+  if "$BIN_DEST/lucent-apply-gtk" auto >/dev/null 2>&1; then
+    echo "    [ok] GTK 3/4 polish: $("$BIN_DEST/lucent-apply-gtk" status)"
+  else
+    echo "    [skip] GTK polish not applied"
+  fi
+fi
+
 if [[ "$WITH_BOOT" -eq 1 ]]; then
   echo "==> Installing Lucent boot splash & login emblem (opt-in, needs sudo)..."
   "$HERE/install-boot.sh" || echo "    [skip] boot emblem not installed"
@@ -211,6 +303,12 @@ Quick CLI commands:
   omarchy theme set lucent-dark | lucent-light
   omarchy icons set lucent | lucent-glass
   omarchy hyprland workspace layout default floating | dwindle
+
+Window Snapping & Edge-Drag (on by default; toggle in Lucent Settings > Desktop & Dock):
+  lucent-window-tools enable | disable | status
+
+Optional touchpad feel (natural scrolling + live 3-finger workspace swipe):
+  lucent-gestures enable | disable | status
 
 Optional boot splash & login emblem:  ./install-boot.sh   (revert: ./install-boot.sh --restore)
 MSG

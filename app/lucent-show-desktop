@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+# lucent-show-desktop: hide the windows on the active workspace, then bring them back.
+# Original Lucent code, MIT License, Copyright (c) 2026 Slopowsky.
+#
+# Usage: lucent-show-desktop [toggle|show|hide|status]
+#
+# The first trigger moves every visible window of the active workspace to the
+# special workspace "special:lucent-desktop" and remembers their addresses and
+# workspaces in /tmp/lucent-desktop-state.json. The next trigger moves them back
+# to where they were, so floating positions and sizes are kept.
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+
+STATE_PATH = os.environ.get("LUCENT_DESKTOP_STATE", "/tmp/lucent-desktop-state.json")
+PARK = "special:lucent-desktop"
+
+
+def hyprctl(*args, timeout=4.0):
+    exe = shutil.which("hyprctl")
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def hyprctl_json(*args):
+    out = hyprctl(*args, "-j")
+    if out is None:
+        return None
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def load_state():
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    directory = os.path.dirname(STATE_PATH) or "."
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".lucent-desktop-", dir=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, STATE_PATH)
+    except OSError:
+        pass
+
+
+def ws_info(client):
+    ws = client.get("workspace")
+    if isinstance(ws, dict):
+        return ws.get("id"), str(ws.get("name", ""))
+    return ws, str(ws)
+
+
+def workspace_target(ws_id, ws_name):
+    if ws_name.startswith("special:"):
+        return ws_name
+    if isinstance(ws_id, int) and ws_id > 0:
+        return str(ws_id)
+    return "name:" + ws_name if ws_name else str(ws_id)
+
+
+def parked_windows(state, clients):
+    by_addr = {str(c.get("address")): c for c in clients if isinstance(c, dict)}
+    still = []
+    for item in state.get("windows", []):
+        client = by_addr.get(str(item.get("address")))
+        if client is not None and ws_info(client)[1] == PARK:
+            still.append(item)
+    return still
+
+
+def restore(state, clients):
+    batch = []
+    for item in parked_windows(state, clients):
+        target = workspace_target(item.get("workspace_id"), str(item.get("workspace_name", "")))
+        batch.append(f"dispatch movetoworkspacesilent {target},address:{item['address']}")
+    focus = state.get("focus")
+    if focus and any(str(c.get("address")) == focus for c in clients):
+        batch.append(f"dispatch focuswindow address:{focus}")
+    if batch:
+        hyprctl("--batch", "; ".join(batch))
+    try:
+        os.unlink(STATE_PATH)
+    except OSError:
+        pass
+
+
+def hide(clients, active_ws):
+    windows = []
+    for client in clients:
+        if not isinstance(client, dict):
+            continue
+        if client.get("mapped") is False or client.get("hidden") is True:
+            continue
+        ws_id, ws_name = ws_info(client)
+        if ws_id != active_ws:
+            continue
+        windows.append({
+            "address": str(client.get("address")),
+            "workspace_id": ws_id,
+            "workspace_name": ws_name,
+        })
+    if not windows:
+        return
+    active = hyprctl_json("activewindow")
+    focus = str(active.get("address")) if isinstance(active, dict) and active.get("address") else None
+    batch = [f"dispatch movetoworkspacesilent {PARK},address:{w['address']}" for w in windows]
+    hyprctl("--batch", "; ".join(batch))
+    save_state({"workspace_id": active_ws, "windows": windows, "focus": focus})
+
+
+def main(argv):
+    action = (argv[1] if len(argv) > 1 else "toggle").strip().lower()
+    if action in ("-h", "--help"):
+        print("Usage: lucent-show-desktop [toggle|show|hide|status]")
+        return 0
+    clients = hyprctl_json("clients")
+    if not isinstance(clients, list):
+        return 0
+    state = load_state()
+    hidden = bool(state.get("windows")) and bool(parked_windows(state, clients))
+
+    if action == "status":
+        print("desktop" if hidden else "windows")
+        return 0
+    if action == "show" or (action == "toggle" and hidden):
+        if state.get("windows"):
+            restore(state, clients)
+        return 0
+    if action in ("hide", "toggle"):
+        if state.get("windows"):
+            # Stale state: the parked windows were closed or moved back by hand.
+            try:
+                os.unlink(STATE_PATH)
+            except OSError:
+                pass
+        ws = hyprctl_json("activeworkspace")
+        if not isinstance(ws, dict) or ws.get("id") is None:
+            return 0
+        hide(clients, ws.get("id"))
+        return 0
+    print("lucent-show-desktop: use toggle, show, hide or status", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

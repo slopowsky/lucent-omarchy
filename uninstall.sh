@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Uninstall the Lucent suite for Omarchy 4.6+.
 # Usage: ./uninstall.sh [--reset-defaults] [--restore-boot]
-# Also removes the auto appearance timer, the Familiar Shortcuts block and,
+# Also removes the auto appearance timer, the Familiar Shortcuts block, the Lucent
+# fontconfig file, the GTK polish block, the opt-in touchpad gestures, the window tools and,
 # with --restore-boot, the Lucent boot splash & login emblem.
 set -euo pipefail
 
@@ -50,6 +51,38 @@ fi
 rm -f "$CONFIG_HOME/lucent/glass.json" "$CONFIG_HOME/hypr/lucent-glass.lua"
 rmdir "$CONFIG_HOME/lucent" 2>/dev/null || true
 
+# Typography: Lucent fontconfig file only.
+rm -f "$CONFIG_HOME/fontconfig/conf.d/99-lucent-fonts.conf"
+if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi
+
+# GTK polish: strip only the marked Lucent block, and remove the theme-set hook.
+GTK_HELPER="$HOME/.local/bin/lucent-apply-gtk"
+[[ -x $GTK_HELPER ]] || GTK_HELPER="$HERE/app/lucent-apply-gtk"
+if [[ -x $GTK_HELPER ]]; then
+  "$GTK_HELPER" remove >/dev/null 2>&1 || true
+fi
+rm -f "$CONFIG_HOME/omarchy/hooks/theme-set.d/lucent-gtk"
+
+# Window tools: remove only the marked block in bindings.lua and stop the edge-snap helper.
+WINDOW_TOOLS_HELPER="$HOME/.local/bin/lucent-window-tools"
+[[ -x $WINDOW_TOOLS_HELPER ]] || WINDOW_TOOLS_HELPER="$HERE/app/lucent-window-tools"
+if [[ -x $WINDOW_TOOLS_HELPER ]]; then
+  "$WINDOW_TOOLS_HELPER" disable --no-reload >/dev/null 2>&1 || true
+  "$WINDOW_TOOLS_HELPER" stop-daemon >/dev/null 2>&1 || true
+fi
+rm -f "$CONFIG_HOME/hypr/lucent-bindings.lua" "${XDG_RUNTIME_DIR:-/tmp}/lucent-edge-snap.pid"   "${XDG_RUNTIME_DIR:-/tmp}/lucent-edge-snap-geom.json" /tmp/lucent-snap-state.json /tmp/lucent-desktop-state.json
+
+# Opt-in touchpad gestures: remove only the marked block in input.lua.
+GESTURES_HELPER="$HOME/.local/bin/lucent-gestures"
+[[ -x $GESTURES_HELPER ]] || GESTURES_HELPER="$HERE/app/lucent-gestures"
+if [[ -x $GESTURES_HELPER ]]; then
+  "$GESTURES_HELPER" disable --no-reload >/dev/null 2>&1 || true
+fi
+rm -f "$CONFIG_HOME/hypr/lucent-input.lua"
+if command -v hyprctl >/dev/null 2>&1 && [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+  hyprctl reload >/dev/null 2>&1 || true
+fi
+
 # Boot splash & login emblem
 if [[ "$RESTORE_BOOT" -eq 1 ]]; then
   if [[ -x $HERE/install-boot.sh ]]; then
@@ -67,7 +100,9 @@ ICON_APP_DEST="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 
 rm -rf "${THEMES_DEST:?}/lucent-dark" "${THEMES_DEST:?}/lucent-light"
 rm -rf "${ICONS_DEST:?}/lucent" "${ICONS_DEST:?}/lucent-glass"
-rm -f "$BIN_DEST/lucent-settings" "$BIN_DEST/lucent-auto-theme"
+rm -f "$BIN_DEST/lucent-settings" "$BIN_DEST/lucent-auto-theme" "$BIN_DEST/lucent-apply-gtk" "$BIN_DEST/lucent-gestures" \
+  "$BIN_DEST/lucent-snap" "$BIN_DEST/lucent-edge-snap" "$BIN_DEST/lucent-cycle-app" "$BIN_DEST/lucent-show-desktop" \
+  "$BIN_DEST/lucent-emoji" "$BIN_DEST/lucent-window-tools"
 rm -rf "${SHARE_DEST:?}" "$APPS_DEST/lucent-settings.desktop" "$ICON_APP_DEST/lucent-settings.svg"
 
 if command -v update-desktop-database >/dev/null 2>&1; then

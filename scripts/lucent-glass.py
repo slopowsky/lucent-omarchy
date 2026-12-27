@@ -160,7 +160,9 @@ def detect_preset(cfg: dict) -> str:
         # A preset also means the chrome/overlay opacities are untouched and terminals default.
         ok = ok and all(cfg[k] == base[k] for k in ("bar_opacity", "launcher_opacity",
                                                      "notifications_opacity", "menu_opacity", "lock_opacity"))
-        ok = ok and cfg["translucent_terminals"] == base["translucent_terminals"]
+        # Crisp Opaque turns translucent terminals off, so match that preset against its own value.
+        want_terminals = False if name == "crisp-opaque" else base["translucent_terminals"]
+        ok = ok and cfg["translucent_terminals"] == want_terminals
         ok = ok and all(cfg[k] is True for k in ("blur_popups", "bar_blur", "dock_blur", "overlay_blur"))
         if name != "crisp-opaque":
             ok = ok and cfg["blur_size"] == base["blur_size"] and cfg["blur_passes"] == base["blur_passes"] \

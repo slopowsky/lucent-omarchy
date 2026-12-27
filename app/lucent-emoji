@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# lucent-emoji: open an emoji picker with whatever is installed.
+# Original Lucent code, MIT License, Copyright (c) 2026 Slopowsky.
+#
+# Tries Omarchy's own emoji panel first, then common pickers from the
+# repositories. Nothing is bundled.
+set -euo pipefail
+
+if command -v omarchy-shell >/dev/null 2>&1; then
+  if omarchy-shell shell toggle omarchy.emojis >/dev/null 2>&1; then exit 0; fi
+fi
+if command -v omarchy-menu-emoji >/dev/null 2>&1; then
+  exec omarchy-menu-emoji
+fi
+if command -v walker >/dev/null 2>&1; then
+  exec walker --modules emojis
+fi
+for picker in smile rofimoji wofi-emoji; do
+  if command -v "$picker" >/dev/null 2>&1; then
+    exec "$picker"
+  fi
+done
+
+msg="No emoji picker found. Omarchy's emoji panel (Super + Ctrl + E) or smile, rofimoji, wofi-emoji."
+if command -v notify-send >/dev/null 2>&1; then
+  notify-send "Lucent" "$msg" >/dev/null 2>&1 || true
+fi
+echo "lucent-emoji: $msg" >&2
+exit 1

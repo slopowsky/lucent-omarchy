@@ -1,0 +1,33 @@
+/* Lucent Dark GTK 4 / libadwaita polish (original, MIT). Managed by lucent-apply-gtk. */
+:root {
+  --accent-bg-color: #0A84FF;
+  --accent-color: #5CB8FF;
+  --accent-fg-color: #FFFFFF;
+  --window-bg-color: #1C1C1E;
+  --window-fg-color: #F5F5F7;
+  --view-bg-color: #1C1C1E;
+  --view-fg-color: #F5F5F7;
+  --headerbar-bg-color: #252528;
+  --headerbar-fg-color: #F5F5F7;
+  --headerbar-border-color: rgba(255, 255, 255, 0.08);
+  --sidebar-bg-color: #252528;
+  --sidebar-border-color: rgba(255, 255, 255, 0.08);
+  --card-bg-color: rgba(255, 255, 255, 0.06);
+  --dialog-bg-color: #252528;
+  --dialog-fg-color: #F5F5F7;
+  --popover-bg-color: #252528;
+  --popover-fg-color: #F5F5F7;
+  --popover-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    0 2px 6px 1px rgba(0, 0, 0, 0.28),
+    0 12px 32px 4px rgba(0, 0, 0, 0.36);
+}
+
+window.csd {
+  border-radius: 12px;
+}
+
+popover > contents,
+dropdown popover > contents {
+  border-radius: 10px;
+}

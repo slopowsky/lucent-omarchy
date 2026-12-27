@@ -1,0 +1,167 @@
+#!/usr/bin/env bash
+# lucent-window-tools: window snapping shortcuts, mouse edge-drag snapping,
+# same-app window cycling, show desktop and the emoji picker shortcut.
+# Original Lucent code, MIT License, Copyright (c) 2026 Slopowsky.
+#
+# enable        copy lucent-bindings.lua to ~/.config/hypr/lucent-bindings.lua,
+#               add a marked loader block at the end of ~/.config/hypr/bindings.lua
+#               (with a backup) and start the edge-snap helper.
+# disable       remove only that block and the copied module, and stop the helper.
+# status        print "enabled" or "disabled".
+# start-daemon  start lucent-edge-snap if window tools are enabled and it is not running.
+# stop-daemon   stop lucent-edge-snap.
+#
+# Usage: lucent-window-tools enable|disable|status|start-daemon|stop-daemon [--no-reload]
+set -euo pipefail
+
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+RUNTIME="${XDG_RUNTIME_DIR:-/tmp}"
+HYPR_DIR="$CONFIG_HOME/hypr"
+BINDINGS_LUA="$HYPR_DIR/bindings.lua"
+MODULE="$HYPR_DIR/lucent-bindings.lua"
+PID_FILE="$RUNTIME/lucent-edge-snap.pid"
+OPT_OUT="$DATA_HOME/lucent/window-tools.disabled"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+BEGIN="-- BEGIN LUCENT WINDOW TOOLS (managed by lucent-window-tools; removed by uninstall.sh)"
+END="-- END LUCENT WINDOW TOOLS"
+
+usage() { sed -n '2,14p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+find_module() {
+  local f
+  for f in "$DATA_HOME/lucent/lucent-bindings.lua" "$HERE/lucent-bindings.lua" "$HERE/../assets/hypr/lucent-bindings.lua" "$HERE/assets/hypr/lucent-bindings.lua"; do
+    if [[ -f $f ]]; then printf '%s' "$f"; return 0; fi
+  done
+  return 1
+}
+
+find_helper() {
+  local f
+  for f in "$HERE/lucent-edge-snap" "$HOME/.local/bin/lucent-edge-snap"; do
+    if [[ -x $f ]]; then printf '%s' "$f"; return 0; fi
+  done
+  command -v lucent-edge-snap 2>/dev/null && return 0
+  return 1
+}
+
+is_enabled() {
+  [[ -f $BINDINGS_LUA ]] && grep -qF -- "$BEGIN" "$BINDINGS_LUA"
+}
+
+remove_block() {
+  local tmp
+  is_enabled || return 0
+  tmp="$(mktemp "${BINDINGS_LUA}.lucent.XXXXXX")"
+  awk -v b="$BEGIN" -v e="$END" '
+    index($0, b) { skip = 1; next }
+    index($0, e) { skip = 0; next }
+    !skip { print }
+  ' "$BINDINGS_LUA" >"$tmp"
+  cat "$tmp" >"$BINDINGS_LUA"
+  rm -f "$tmp"
+}
+
+reload() {
+  [[ $RELOAD -eq 1 ]] || return 0
+  if command -v hyprctl >/dev/null 2>&1 && [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+    hyprctl reload >/dev/null 2>&1 || true
+  fi
+}
+
+daemon_running() {
+  local helper
+  helper="$(find_helper)" || return 1
+  [[ $("$helper" status 2>/dev/null) == running ]]
+}
+
+start_daemon() {
+  local helper
+  is_enabled || return 0
+  helper="$(find_helper)" || return 0
+  daemon_running && return 0
+  # Only meaningful inside a Hyprland session; the helper waits briefly for the socket.
+  [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} || -d $RUNTIME/hypr ]] || return 0
+  setsid "$helper" daemon >/dev/null 2>&1 < /dev/null &
+}
+
+stop_daemon() {
+  local helper
+  if helper="$(find_helper)"; then
+    "$helper" stop >/dev/null 2>&1 || true
+  elif [[ -f $PID_FILE ]]; then
+    local pid
+    pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    if [[ $pid =~ ^[0-9]+$ ]] && tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | grep -q lucent-edge-snap; then
+      kill "$pid" 2>/dev/null || true
+    fi
+    rm -f "$PID_FILE"
+  fi
+}
+
+action=""
+RELOAD=1
+for arg in "$@"; do
+  case "$arg" in
+    enable|disable|status|start-daemon|stop-daemon) action="$arg" ;;
+    --no-reload) RELOAD=0 ;;
+    -h|--help) usage; exit 0 ;;
+    *) echo "Unknown option '$arg'." >&2; usage >&2; exit 1 ;;
+  esac
+done
+[[ -n $action ]] || { usage >&2; exit 1; }
+
+case "$action" in
+  status)
+    if is_enabled && [[ -f $MODULE ]]; then echo enabled; else echo disabled; fi
+    ;;
+  enable)
+    src="$(find_module)" || { echo "lucent-window-tools: lucent-bindings.lua not found; re-run ./install.sh" >&2; exit 1; }
+    mkdir -p "$HYPR_DIR"
+    cp "$src" "$MODULE"
+    [[ -e $BINDINGS_LUA ]] || printf '%s\n' "-- Personal keybinding overrides (created by lucent-window-tools)." >"$BINDINGS_LUA"
+    if ! is_enabled; then
+      cp -p "$BINDINGS_LUA" "$BINDINGS_LUA.lucent-backup"
+      if [[ -s $BINDINGS_LUA && -n $(tail -c 1 "$BINDINGS_LUA") ]]; then printf '\n' >>"$BINDINGS_LUA"; fi
+      cat >>"$BINDINGS_LUA" <<LUA
+
+$BEGIN
+do
+  local path = (os.getenv("XDG_CONFIG_HOME") or (os.getenv("HOME") .. "/.config")) .. "/hypr/lucent-bindings.lua"
+  local f = io.open(path, "r")
+  if f then
+    f:close()
+    local ok, err = pcall(dofile, path)
+    if not ok then
+      io.stderr:write("lucent-bindings.lua: " .. tostring(err) .. "\n")
+    end
+  end
+end
+$END
+LUA
+    fi
+    rm -f "$OPT_OUT"
+    reload
+    start_daemon
+    echo "enabled"
+    ;;
+  disable)
+    if is_enabled; then
+      cp -p "$BINDINGS_LUA" "$BINDINGS_LUA.lucent-backup"
+      remove_block
+    fi
+    rm -f "$MODULE"
+    stop_daemon
+    mkdir -p "$(dirname "$OPT_OUT")"
+    : >"$OPT_OUT"
+    stop_daemon
+    reload
+    echo "disabled"
+    ;;
+  start-daemon)
+    start_daemon
+    ;;
+  stop-daemon)
+    stop_daemon
+    ;;
+esac

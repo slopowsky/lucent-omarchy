@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+# lucent-snap: keyboard window snapping for floating windows on Hyprland (Omarchy 4.6+).
+# Original Lucent code, MIT License, Copyright (c) 2026 Slopowsky.
+#
+# Usage: lucent-snap left|right|top|bottom|top-left|top-right|bottom-left|bottom-right
+#                    |maximize|center|restore
+#
+# Places the active window inside its monitor's work area (the monitor minus the
+# space reserved by the top bar and the dock), leaving a 12px outer gap to the
+# work area edges and a 12px inner gap between snapped halves and quarters.
+# Tiled windows are floated first. The geometry a window had before its first
+# snap is remembered in /tmp/lucent-snap-state.json (keyed by window address),
+# so "restore" (or "maximize" pressed again on a maximized window) puts the
+# previous floating size and position back.
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+
+GAP = 12
+STATE_PATH = os.environ.get("LUCENT_SNAP_STATE", "/tmp/lucent-snap-state.json")
+
+COMMANDS = (
+    "left", "right", "top", "bottom",
+    "top-left", "top-right", "bottom-left", "bottom-right",
+    "maximize", "center", "restore",
+)
+ALIASES = {
+    "topleft": "top-left", "topright": "top-right",
+    "bottomleft": "bottom-left", "bottomright": "bottom-right",
+    "full": "maximize", "unsnap": "restore",
+}
+ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]+$")
+
+
+def hyprctl(*args, timeout=4.0):
+    exe = shutil.which("hyprctl")
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout
+
+
+def hyprctl_json(*args):
+    out = hyprctl(*args, "-j")
+    if out is None:
+        return None
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def monitor_workarea(mon):
+    """Return (x, y, w, h) of the monitor's usable area in layout coordinates."""
+    scale = float(mon.get("scale") or 1.0) or 1.0
+    width = float(mon.get("width", 0)) / scale
+    height = float(mon.get("height", 0)) / scale
+    if int(mon.get("transform", 0) or 0) % 2 == 1:
+        width, height = height, width
+    reserved = list(mon.get("reserved") or [0, 0, 0, 0])
+    while len(reserved) < 4:
+        reserved.append(0)
+    left, top, right, bottom = (float(v or 0) for v in reserved[:4])
+    x = float(mon.get("x", 0)) + left
+    y = float(mon.get("y", 0)) + top
+    return (x, y, max(1.0, width - left - right), max(1.0, height - top - bottom))
+
+
+def pick_monitor(monitors, window):
+    if not monitors:
+        return None
+    mid = window.get("monitor") if window else None
+    for mon in monitors:
+        if mid is not None and mon.get("id") == mid:
+            return mon
+    for mon in monitors:
+        if mon.get("focused"):
+            return mon
+    return monitors[0]
+
+
+def snap_geometry(command, area, current=None):
+    """Target (x, y, w, h) for a snap command inside work area (x, y, w, h)."""
+    ax, ay, aw, ah = area
+    x0 = ax + GAP
+    y0 = ay + GAP
+    inner_w = max(1.0, aw - 2 * GAP)
+    inner_h = max(1.0, ah - 2 * GAP)
+    half_w = max(1.0, (inner_w - GAP) / 2.0)
+    half_h = max(1.0, (inner_h - GAP) / 2.0)
+    right_x = x0 + inner_w - half_w
+    bottom_y = y0 + inner_h - half_h
+
+    if command == "left":
+        box = (x0, y0, half_w, inner_h)
+    elif command == "right":
+        box = (right_x, y0, half_w, inner_h)
+    elif command == "top":
+        box = (x0, y0, inner_w, half_h)
+    elif command == "bottom":
+        box = (x0, bottom_y, inner_w, half_h)
+    elif command == "top-left":
+        box = (x0, y0, half_w, half_h)
+    elif command == "top-right":
+        box = (right_x, y0, half_w, half_h)
+    elif command == "bottom-left":
+        box = (x0, bottom_y, half_w, half_h)
+    elif command == "bottom-right":
+        box = (right_x, bottom_y, half_w, half_h)
+    elif command == "maximize":
+        box = (x0, y0, inner_w, inner_h)
+    elif command == "center":
+        cw, ch = current[2], current[3]
+        cw = min(cw, inner_w)
+        ch = min(ch, inner_h)
+        box = (x0 + (inner_w - cw) / 2.0, y0 + (inner_h - ch) / 2.0, cw, ch)
+    else:
+        raise ValueError(command)
+    return tuple(int(round(v)) for v in box)
+
+
+def same_geometry(a, b, tolerance=2):
+    return all(abs(int(round(p)) - int(round(q))) <= tolerance for p, q in zip(a, b))
+
+
+def window_geometry(win):
+    at = win.get("at") or [0, 0]
+    size = win.get("size") or [0, 0]
+    return (int(at[0]), int(at[1]), int(size[0]), int(size[1]))
+
+
+def load_state():
+    try:
+        with open(STATE_PATH, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    directory = os.path.dirname(STATE_PATH) or "."
+    try:
+        fd, tmp = tempfile.mkstemp(prefix=".lucent-snap-", dir=directory)
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(state, fh)
+        os.replace(tmp, STATE_PATH)
+    except OSError:
+        pass
+
+
+def place(address, box):
+    x, y, w, h = box
+    batch = (
+        f"dispatch resizewindowpixel exact {w} {h},address:{address}; "
+        f"dispatch movewindowpixel exact {x} {y},address:{address}"
+    )
+    return hyprctl("--batch", batch) is not None
+
+
+def fullscreen_state(win):
+    value = win.get("fullscreen", 0)
+    if isinstance(value, bool):
+        return 1 if value else 0
+    try:
+        return int(value or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+def find_client(address):
+    clients = hyprctl_json("clients") or []
+    for client in clients:
+        if str(client.get("address", "")).lower() == address.lower():
+            return client
+    return None
+
+
+def main(argv):
+    if len(argv) < 2 or argv[1] in ("-h", "--help"):
+        print(__doc__.strip() if __doc__ else "")
+        print("Usage: lucent-snap " + "|".join(COMMANDS))
+        return 0 if len(argv) >= 2 else 1
+    command = argv[1].strip().lower().replace("_", "-")
+    command = ALIASES.get(command, command)
+    if command not in COMMANDS:
+        print("lucent-snap: unknown command '%s'" % argv[1], file=sys.stderr)
+        return 1
+
+    win = hyprctl_json("activewindow")
+    if not isinstance(win, dict) or not win.get("address"):
+        return 0
+    address = str(win["address"])
+    if not ADDRESS_RE.match(address):
+        return 0
+
+    state = load_state()
+    entry = state.get(address) if isinstance(state.get(address), dict) else None
+    current = window_geometry(win)
+
+    if command == "restore":
+        if entry and entry.get("orig"):
+            if not win.get("floating", False):
+                hyprctl("dispatch", "togglefloating", f"address:{address}")
+            place(address, tuple(int(v) for v in entry["orig"]))
+            state.pop(address, None)
+            save_state(state)
+        return 0
+
+    # Leave fullscreen first so the window can be placed freely.
+    if fullscreen_state(win):
+        hyprctl("dispatch", "fullscreenstate", "0", "0")
+        win = find_client(address) or win
+        current = window_geometry(win)
+
+    if not win.get("floating", False):
+        hyprctl("dispatch", "togglefloating", f"address:{address}")
+        refreshed = find_client(address)
+        if refreshed:
+            win = refreshed
+            current = window_geometry(win)
+
+    monitors = hyprctl_json("monitors")
+    mon = pick_monitor(monitors if isinstance(monitors, list) else [], win)
+    if not mon:
+        return 0
+    area = monitor_workarea(mon)
+
+    # Pressing maximize again on a maximized window restores it.
+    if command == "maximize" and entry and entry.get("orig") and entry.get("snapped"):
+        if entry.get("mode") == "maximize" and same_geometry(current, entry["snapped"]):
+            place(address, tuple(int(v) for v in entry["orig"]))
+            state.pop(address, None)
+            save_state(state)
+            return 0
+
+    # Remember the pre-snap geometry once. If the window was moved or resized by
+    # hand after a snap, its current geometry becomes the new restore point.
+    if entry and entry.get("orig") and entry.get("snapped") and same_geometry(current, entry["snapped"], 3):
+        orig = entry["orig"]
+    else:
+        orig = list(current)
+
+    target = snap_geometry(command, area, current)
+    if not place(address, target):
+        return 1
+    state[address] = {"orig": list(orig), "snapped": list(target), "mode": command}
+    # Drop entries for windows that no longer exist, keeping the file small.
+    clients = hyprctl_json("clients")
+    if isinstance(clients, list) and clients:
+        alive = {str(c.get("address", "")) for c in clients}
+        for key in list(state):
+            if key not in alive:
+                state.pop(key, None)
+    save_state(state)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

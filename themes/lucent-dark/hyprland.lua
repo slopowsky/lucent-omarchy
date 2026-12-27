@@ -1,6 +1,6 @@
 -- Lucent dark: frosted glass windows for Omarchy 4.6.3
 local active_border_color = "rgba(ffffff33)"
-local inactive_border_color = "rgba(ffffff14)"
+local inactive_border_color = "rgba(ffffff16)"
 
 hl.config({
   general = {
@@ -10,6 +10,14 @@ hl.config({
     col = {
       active_border = active_border_color,
       inactive_border = inactive_border_color,
+    },
+
+    -- Pull floating windows flush to nearby edges while dragging (Mouse Edge-Snap).
+    snap = {
+      enabled = true,
+      window_gap = 12,
+      monitor_gap = 12,
+      border_overlap = false,
     },
   },
 
@@ -41,13 +49,14 @@ hl.config({
       popups = true,
     },
 
+    -- Soft, wide, diffused drop shadow so floating windows sit above the desktop.
     shadow = {
       enabled = true,
-      range = 24,
+      range = 30,
       render_power = 3,
-      color = "rgba(00000066)",
-      color_inactive = "rgba(00000033)",
-      offset = "0 6",
+      color = "rgba(00000055)",
+      color_inactive = "rgba(0000002a)",
+      offset = "0 8",
     },
   },
 })

@@ -1,0 +1,11 @@
+#!/bin/bash
+# Lucent GTK polish: re-apply (or remove) the marked Lucent block in the user's
+# GTK CSS after every Omarchy theme switch. Installed by ./install.sh and
+# removed by ./uninstall.sh. Omarchy calls theme-set hooks with the theme name.
+for lucent_gtk in "$HOME/.local/bin/lucent-apply-gtk" "$(command -v lucent-apply-gtk 2>/dev/null)"; do
+  if [[ -n $lucent_gtk && -x $lucent_gtk ]]; then
+    "$lucent_gtk" auto >/dev/null 2>&1 || true
+    break
+  fi
+done
+exit 0

@@ -1,0 +1,134 @@
+#!/usr/bin/env bash
+# lucent-apply-gtk: keep the Lucent GTK 3 / GTK 4 polish in sync with the theme.
+#
+# Writes only the marked block below into ~/.config/gtk-4.0/gtk.css and
+# ~/.config/gtk-3.0/gtk.css, so a user's own GTK CSS outside the block is kept:
+#
+#   /* >>> lucent-gtk-start */
+#   ...
+#   /* <<< lucent-gtk-end */
+#
+# Usage:
+#   lucent-apply-gtk            apply the variant of the current Omarchy theme
+#                               (removes the block when the theme is not Lucent)
+#   lucent-apply-gtk dark|light force a variant
+#   lucent-apply-gtk auto       same as no argument
+#   lucent-apply-gtk remove     remove only the Lucent block from both files
+#   lucent-apply-gtk status     print the applied variant (dark, light or none)
+#
+# A theme-set hook (~/.config/omarchy/hooks/theme-set.d/lucent-gtk) runs
+# "lucent-apply-gtk" after every theme switch, including Auto Appearance.
+set -euo pipefail
+
+CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
+STATE_HOME="${XDG_STATE_HOME:-$HOME/.local/state}"
+DATA_HOME="${XDG_DATA_HOME:-$HOME/.local/share}"
+GTK4_CSS="$CONFIG_HOME/gtk-4.0/gtk.css"
+GTK3_CSS="$CONFIG_HOME/gtk-3.0/gtk.css"
+START="/* >>> lucent-gtk-start */"
+END="/* <<< lucent-gtk-end */"
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+usage() { sed -n '3,19p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; }
+
+find_assets() {
+  local d
+  for d in "$DATA_HOME/lucent/gtk" "$HERE/gtk" "$HERE/../assets/gtk" "$HERE/assets/gtk"; do
+    if [[ -f $d/lucent-dark-gtk4.css ]]; then
+      printf '%s' "$d"
+      return 0
+    fi
+  done
+  return 1
+}
+
+current_theme() {
+  local f="$STATE_HOME/omarchy/current/theme.name"
+  [[ -f $f ]] && tr -d '[:space:]' <"$f" || true
+}
+
+# Print dark, light or none for the current theme.
+detect_variant() {
+  local theme
+  theme="$(current_theme)"
+  case "$theme" in
+    lucent-dark|lucent_dark) echo dark ;;
+    lucent-light|lucent_light) echo light ;;
+    "") echo none ;;
+    *) echo none ;;
+  esac
+}
+
+strip_block() {
+  local file="$1" tmp
+  [[ -f $file ]] || return 0
+  grep -qF "$START" "$file" || return 0
+  tmp="$(mktemp "${file}.lucent.XXXXXX")"
+  awk -v s="$START" -v e="$END" '
+    index($0, s) { skip = 1; next }
+    index($0, e) { skip = 0; next }
+    !skip { print }
+  ' "$file" >"$tmp"
+  # Keep the original inode so symlinked gtk.css files stay symlinks.
+  cat "$tmp" >"$file"
+  rm -f "$tmp"
+}
+
+apply_block() {
+  local file="$1" css="$2"
+  mkdir -p "$(dirname "$file")"
+  [[ -e $file ]] || : >"$file"
+  strip_block "$file"
+  if [[ -s $file && -n $(tail -c 1 "$file") ]]; then
+    printf '\n' >>"$file"
+  fi
+  {
+    printf '%s\n' "$START"
+    cat "$css"
+    printf '%s\n' "$END"
+  } >>"$file"
+}
+
+applied_variant() {
+  local file
+  for file in "$GTK4_CSS" "$GTK3_CSS"; do
+    [[ -f $file ]] || continue
+    if grep -qF "$START" "$file"; then
+      if awk -v s="$START" -v e="$END" 'index($0, s) { inb = 1 } inb { print } index($0, e) { inb = 0 }' "$file" | grep -q "Lucent Light"; then
+        echo light
+      else
+        echo dark
+      fi
+      return 0
+    fi
+  done
+  echo none
+}
+
+cmd="${1:-auto}"
+case "$cmd" in
+  -h|--help) usage; exit 0 ;;
+  status) applied_variant; exit 0 ;;
+  remove)
+    strip_block "$GTK4_CSS"
+    strip_block "$GTK3_CSS"
+    echo "lucent-apply-gtk: removed"
+    exit 0
+    ;;
+  dark|light) variant="$cmd" ;;
+  auto)
+    variant="$(detect_variant)"
+    if [[ $variant == none ]]; then
+      strip_block "$GTK4_CSS"
+      strip_block "$GTK3_CSS"
+      echo "lucent-apply-gtk: current theme is not Lucent; removed"
+      exit 0
+    fi
+    ;;
+  *) echo "Unknown option '$cmd'." >&2; usage >&2; exit 1 ;;
+esac
+
+ASSETS="$(find_assets)" || { echo "lucent-apply-gtk: GTK assets not found; re-run ./install.sh" >&2; exit 1; }
+apply_block "$GTK4_CSS" "$ASSETS/lucent-$variant-gtk4.css"
+apply_block "$GTK3_CSS" "$ASSETS/lucent-$variant-gtk3.css"
+echo "lucent-apply-gtk: applied $variant"

@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+# lucent-cycle-app: focus the next or previous window of the active application.
+# Original Lucent code, MIT License, Copyright (c) 2026 Slopowsky.
+#
+# Usage: lucent-cycle-app [next|prev]
+#
+# Looks at the active window's class, collects mapped windows of that class
+# (on the current workspace when at least two are there, otherwise on every
+# workspace), orders them by window address, and focuses the next or previous
+# one, raising it to the top.
+
+import json
+import shutil
+import subprocess
+import sys
+
+
+def hyprctl(*args, timeout=4.0):
+    exe = shutil.which("hyprctl")
+    if not exe:
+        return None
+    try:
+        proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return proc.stdout if proc.returncode == 0 else None
+
+
+def hyprctl_json(*args):
+    out = hyprctl(*args, "-j")
+    if out is None:
+        return None
+    try:
+        return json.loads(out)
+    except ValueError:
+        return None
+
+
+def workspace_id(win):
+    ws = win.get("workspace")
+    if isinstance(ws, dict):
+        return ws.get("id")
+    return ws
+
+
+def address_key(win):
+    addr = str(win.get("address", "")).lower()
+    try:
+        return (0, int(addr, 16))
+    except ValueError:
+        return (1, addr)
+
+
+def is_candidate(client, cls):
+    if not isinstance(client, dict):
+        return False
+    if client.get("mapped") is False or client.get("hidden") is True:
+        return False
+    if str(client.get("class", "")) != cls:
+        return False
+    ws = workspace_id(client)
+    # Windows parked on the show-desktop workspace are not cycled to.
+    name = client.get("workspace", {}).get("name", "") if isinstance(client.get("workspace"), dict) else ""
+    if name == "special:lucent-desktop":
+        return False
+    return ws is not None
+
+
+def choose(active, clients, direction):
+    """Return the address to focus, or None."""
+    if not isinstance(active, dict) or not active.get("address"):
+        return None
+    cls = str(active.get("class", ""))
+    if not cls or not isinstance(clients, list):
+        return None
+    same = [c for c in clients if is_candidate(c, cls)]
+    current_ws = workspace_id(active)
+    here = [c for c in same if workspace_id(c) == current_ws]
+    pool = here if len(here) >= 2 else same
+    pool = sorted(pool, key=address_key)
+    if len(pool) < 2:
+        return None
+    addresses = [str(c.get("address")) for c in pool]
+    active_addr = str(active.get("address"))
+    try:
+        index = addresses.index(active_addr)
+    except ValueError:
+        index = 0 if direction == "prev" else -1
+    step = -1 if direction == "prev" else 1
+    return addresses[(index + step) % len(addresses)]
+
+
+def main(argv):
+    direction = (argv[1] if len(argv) > 1 else "next").strip().lower()
+    if direction in ("-h", "--help"):
+        print("Usage: lucent-cycle-app [next|prev]")
+        return 0
+    if direction in ("previous", "back"):
+        direction = "prev"
+    if direction not in ("next", "prev"):
+        print("lucent-cycle-app: use next or prev", file=sys.stderr)
+        return 1
+    active = hyprctl_json("activewindow")
+    clients = hyprctl_json("clients")
+    target = choose(active, clients, direction)
+    if not target:
+        return 0
+    hyprctl("dispatch", "focuswindow", f"address:{target}")
+    hyprctl("dispatch", "alterzorder", "top", f"address:{target}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
