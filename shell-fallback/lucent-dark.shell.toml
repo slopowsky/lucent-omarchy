@@ -1,0 +1,136 @@
+# Lucent dark shell surfaces for Omarchy 4.6.3.
+# Frosted translucent panels, 1px neutral hairline borders.
+# Fallback copy: install.sh replaces the installed theme's shell.toml with
+# per-section shell.<section>.toml overrides when Omarchy's shell.toml.tpl exists,
+
+[bar]
+background       = "#1C1C1E"
+background-alpha = 0.78
+text             = "#F5F5F7"
+active           = "#FF4245"
+scale-with-font  = true
+size-horizontal  = 26
+size-vertical    = 28
+
+[hyprland]
+active-border            = "#FFFFFF33 #FFFFFF26 135deg"
+active-border-foreground = "#FFFFFF2E"
+
+[controls]
+normal-color        = "#F5F5F7"
+normal-fill-alpha   = 0.05
+normal-border       = "#F5F5F7"
+normal-border-width = 1
+normal-border-alpha = 0.14
+
+hover-cursor-color        = "#F5F5F7"
+hover-cursor-fill-alpha   = 0.09
+hover-cursor-border       = "#F5F5F7"
+hover-cursor-border-width = 1
+hover-cursor-border-alpha = 0.18
+
+focus-color        = "#F5F5F7"
+focus-fill-alpha   = 0.09
+focus-border       = "#0091FF"
+focus-border-width = 2
+focus-border-alpha = 0.8
+
+selected-color        = "#F5F5F7"
+selected-fill-alpha   = 0.16
+selected-border       = "#F5F5F7"
+selected-border-width = 0
+selected-border-alpha = 1.0
+
+pressed-fill-alpha   = 0.22
+selection-fill-alpha = 0.35
+
+[spacing]
+scale = 1.05
+scale-with-font = true
+
+[font]
+base-size = 12
+
+[popups]
+background       = "#242426"
+background-alpha = 0.8
+text             = "#F5F5F7"
+border           = "#FFFFFF2E"
+border-alpha     = 1.0
+border-width     = 1
+
+[tooltip]
+background       = "#242426"
+background-alpha = 0.88
+text             = "#F5F5F7"
+border           = "#FFFFFF26"
+border-alpha     = 1.0
+
+[notifications]
+background       = "#242426"
+background-alpha = 0.78
+text             = "#F5F5F7"
+border           = "#FFFFFF2E"
+border-alpha     = 1.0
+border-width     = 1
+countdown        = "#0091FF"
+
+[launcher]
+background                = "#242426"
+background-alpha          = 0.76
+text                      = "#F5F5F7"
+border                    = "#FFFFFF2E"
+border-alpha              = 1.0
+scrim                     = "#000000"
+scrim-alpha               = 0.28
+selected-background       = "#0071E3"
+selected-background-alpha = 1.0
+selected-text             = "#FFFFFF"
+selected-border           = "#FFFFFF2E"
+selected-border-alpha     = 0.0
+
+[menu]
+background                = "#242426"
+background-alpha          = 0.82
+text                      = "#F5F5F7"
+border                    = "#FFFFFF2E"
+border-alpha              = 1.0
+scrim                     = "#000000"
+scrim-alpha               = 0.28
+selected-background       = "#0071E3"
+selected-background-alpha = 1.0
+selected-text             = "#FFFFFF"
+selected-border           = "#FFFFFF2E"
+selected-border-alpha     = 0.0
+
+[polkit]
+background       = "#242426"
+background-alpha = 0.88
+text             = "#F5F5F7"
+text-error       = "#FF4245"
+border           = "#FFFFFF2E"
+border-error     = "#FF4245"
+border-alpha     = 1.0
+scrim            = "#000000"
+scrim-alpha      = 0.35
+accent           = "#0091FF"
+
+[lock]
+background       = "#242426"
+background-alpha = 0.56
+text             = "#F5F5F7"
+placeholder      = "#8E8E93"
+text-error       = "#FF4245"
+border           = "#FFFFFF2E"
+border-active    = "#0091FF"
+border-error     = "#FF4245"
+border-alpha     = 1.0
+selection        = "#0091FF"
+selection-alpha  = 0.45
+
+[image-picker]
+text                    = "#F5F5F7"
+selected-border         = "#0091FF"
+selected-border-alpha   = 1.0
+unselected-border       = "#F5F5F7"
+unselected-border-alpha = 0.24

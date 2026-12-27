@@ -1,0 +1,7 @@
+[Unit]
+Description=Apply Lucent Light or Lucent Dark for the current time
+After=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/lucent-auto-theme

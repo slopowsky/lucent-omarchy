@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the Lucent auto appearance schedule
+
+[Timer]
+OnCalendar=*-*-* *:00/5:00
+OnStartupSec=20s
+Persistent=true
+AccuracySec=30s
+
+[Install]
+WantedBy=timers.target

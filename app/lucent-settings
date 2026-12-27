@@ -1,0 +1,1741 @@
+#!/usr/bin/env python3
+"""Lucent Settings — native frosted-glass control center for Lucent on Omarchy 4.6+."""
+
+from __future__ import annotations
+
+import argparse
+import html
+import json
+import mimetypes
+import os
+import re
+import secrets
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+import urllib.parse
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+HOME = Path.home()
+STATE_DIR = Path(os.environ.get("XDG_STATE_HOME", str(HOME / ".local/state"))) / "omarchy"
+CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "omarchy"
+THEMES_DIR = CONFIG_DIR / "themes"
+ICON_PATH_CANDIDATES = [
+    HOME / ".local/share/icons/hicolor/scalable/apps/lucent-settings.svg",
+    CONFIG_DIR / "icons/lucent/lucent-settings.svg",
+    Path(__file__).resolve().parent / "lucent-settings.svg",
+]
+
+ALLOWED_THEMES = ("lucent-dark", "lucent-light")
+ALLOWED_ICONS = ("lucent", "lucent-glass", "papercraft", "original")
+ALLOWED_LAYOUTS = ("floating", "dwindle", "scrolling")
+ALLOWED_TRANSPARENCY = ("glassy", "transparent", "opaque")
+ALLOWED_BAR_BG = ("glassy", "opaque", "none")
+ALLOWED_DOCK_BG = ("glassy", "auto", "none")
+ALLOWED_DOCK_POS = ("bottom", "left", "right", "top")
+ALLOWED_DOCK_VIS = ("always", "first-app", "hidden", "off")
+
+
+def run_cmd(args: list[str], timeout: float = 12.0) -> tuple[int, str, str]:
+    if not shutil.which(args[0]):
+        return (127, "", f"{args[0]} not found")
+    try:
+        proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        return (proc.returncode, proc.stdout.strip(), proc.stderr.strip())
+    except subprocess.TimeoutExpired:
+        return (124, "", f"{args[0]} timed out")
+    except Exception as exc:
+        return (1, "", str(exc))
+
+
+def run_omarchy(subcmd: list[str], direct_bin: str | None = None, timeout: float = 12.0) -> tuple[int, str, str]:
+    if direct_bin and shutil.which(direct_bin):
+        return run_cmd([direct_bin, *subcmd], timeout=timeout)
+    if shutil.which("omarchy"):
+        if direct_bin and direct_bin.startswith("omarchy-"):
+            parts = direct_bin[len("omarchy-"):].split("-")
+            return run_cmd(["omarchy", *parts, *subcmd], timeout=timeout)
+        return run_cmd(["omarchy", *subcmd], timeout=timeout)
+    return (127, "", f"Neither {direct_bin or 'omarchy'} nor omarchy found in PATH")
+
+
+def read_theme_id() -> str:
+    name_file = STATE_DIR / "current" / "theme.name"
+    if name_file.is_file():
+        val = name_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if val:
+            return val
+    rc, out, _ = run_omarchy([], direct_bin="omarchy-theme-current", timeout=4.0)
+    if rc == 0 and out:
+        return out.lower().replace(" ", "-")
+    return "lucent-dark"
+
+
+def read_icons_id() -> str:
+    rc, out, _ = run_omarchy(["--id"], direct_bin="omarchy-icons-current", timeout=4.0)
+    if rc == 0 and out:
+        return out.strip()
+    name_file = STATE_DIR / "current" / "icons.name"
+    if name_file.is_file():
+        val = name_file.read_text(encoding="utf-8", errors="ignore").strip()
+        if val:
+            return val
+    return "papercraft"
+
+
+def read_layout_default() -> str:
+    rc, out, _ = run_omarchy([], direct_bin="omarchy-hyprland-workspace-layout-default", timeout=4.0)
+    if rc == 0 and out in ALLOWED_LAYOUTS:
+        return out
+    default_lua = STATE_DIR / "workspace-layouts" / "default.lua"
+    if default_lua.is_file():
+        m = re.search(r'default\s*=\s*"([a-z]+)"', default_lua.read_text(encoding="utf-8", errors="ignore"))
+        if m and m.group(1) in ALLOWED_LAYOUTS:
+            return m.group(1)
+    return "dwindle"
+
+
+def read_layout_current(fallback: str) -> str:
+    rc, out, _ = run_omarchy([], direct_bin="omarchy-hyprland-workspace-layout-current", timeout=4.0)
+    if rc == 0 and out in ALLOWED_LAYOUTS:
+        return out
+    return fallback
+
+
+def read_window_transparency() -> str:
+    rc, out, _ = run_omarchy([], direct_bin="omarchy-hyprland-window-transparency", timeout=4.0)
+    if rc == 0 and out in ALLOWED_TRANSPARENCY:
+        return out
+    toggles_dir = STATE_DIR / "toggles" / "hypr"
+    if (toggles_dir / "window-glassy.lua").is_file():
+        return "glassy"
+    if (toggles_dir / "window-opaque.lua").is_file():
+        return "opaque"
+    return "transparent"
+
+
+def read_bar_background() -> str:
+    rc, out, _ = run_omarchy(["background"], direct_bin="omarchy-bar", timeout=4.0)
+    if rc == 0 and out in ALLOWED_BAR_BG:
+        return out
+    return "opaque"
+
+
+def read_dock_state() -> dict:
+    pos_rc, pos_out, _ = run_omarchy(["position"], direct_bin="omarchy-dock", timeout=4.0)
+    vis_rc, vis_out, _ = run_omarchy(["visibility"], direct_bin="omarchy-dock", timeout=4.0)
+    bg_rc, bg_out, _ = run_omarchy(["background"], direct_bin="omarchy-dock", timeout=4.0)
+    bg_supported = bg_rc == 0 and bg_out in ALLOWED_DOCK_BG
+    return {
+        "position": pos_out if (pos_rc == 0 and pos_out in ALLOWED_DOCK_POS) else "bottom",
+        "visibility": vis_out if (vis_rc == 0 and vis_out in ALLOWED_DOCK_VIS) else "always",
+        "background": bg_out if bg_supported else None,
+        "background_supported": bg_supported,
+    }
+
+
+STATIC_WALLPAPER_EXTS = (".jpg", ".jpeg", ".png", ".webp")
+ANIMATED_WALLPAPER_EXTS = (".mp4",)
+WALLPAPER_EXTS = STATIC_WALLPAPER_EXTS + ANIMATED_WALLPAPER_EXTS
+ANIMATED_SUFFIX = "-animated"
+
+
+def prettify_wallpaper_name(filename: str) -> str:
+    stem = Path(filename).stem
+    if stem.lower().endswith(ANIMATED_SUFFIX):
+        stem = stem[: -len(ANIMATED_SUFFIX)]
+    stem = re.sub(r"^\d+-", "", stem)
+    stem = re.sub(r"^lucent-(dark|light)-", "", stem, flags=re.IGNORECASE)
+    return " ".join(w.capitalize() for w in stem.split("-") if w)
+
+
+def safe_wallpaper_name(filename: str) -> bool:
+    """A plain file name (no directories, no traversal) with a supported wallpaper extension."""
+    if not filename or filename.startswith("."):
+        return False
+    if "/" in filename or "\\" in filename or ".." in filename or "\x00" in filename:
+        return False
+    if Path(filename).name != filename:
+        return False
+    return Path(filename).suffix.lower() in WALLPAPER_EXTS
+
+
+def resolve_wallpaper(theme: str, filename: str) -> Path | None:
+    """Return the wallpaper path only if it is a real file directly inside the theme's backgrounds folder."""
+    if theme not in ALLOWED_THEMES or not safe_wallpaper_name(filename):
+        return None
+    bg_dir = THEMES_DIR / theme / "backgrounds"
+    candidate = bg_dir / filename
+    try:
+        if candidate.is_symlink() or not candidate.is_file():
+            return None
+        if candidate.resolve().parent != bg_dir.resolve():
+            return None
+    except OSError:
+        return None
+    return candidate
+
+
+def current_background_path() -> Path | None:
+    link = STATE_DIR / "current" / "background"
+    try:
+        if link.exists():
+            return link.resolve()
+    except OSError:
+        return None
+    return None
+
+
+def read_wallpapers(theme_id: str) -> tuple[str, list[dict], str]:
+    """Group each scene's static image with its optional '<stem>-animated.mp4' pair.
+
+    Returns (theme, scenes, current_kind) where current_kind is "animated" when the
+    active background is an .mp4 and "static" otherwise.
+    """
+    active_lucent = theme_id if theme_id in ALLOWED_THEMES else "lucent-dark"
+    bg_dir = THEMES_DIR / active_lucent / "backgrounds"
+    if not bg_dir.is_dir():
+        alt = "lucent-light" if active_lucent == "lucent-dark" else "lucent-dark"
+        if (THEMES_DIR / alt / "backgrounds").is_dir():
+            active_lucent = alt
+            bg_dir = THEMES_DIR / active_lucent / "backgrounds"
+
+    current = current_background_path()
+    current_kind = "animated" if current is not None and current.suffix.lower() in ANIMATED_WALLPAPER_EXTS else "static"
+
+    def is_current(path: Path) -> bool:
+        if current is None:
+            return False
+        try:
+            return path.resolve() == current
+        except OSError:
+            return False
+
+    def url_for(name: str) -> str:
+        return f"/api/wallpaper/{urllib.parse.quote(active_lucent)}/{urllib.parse.quote(name)}"
+
+    statics: list[Path] = []
+    animated: dict[str, Path] = {}
+    if bg_dir.is_dir():
+        for entry in sorted(bg_dir.iterdir()):
+            if not entry.is_file() or entry.is_symlink():
+                continue
+            suffix = entry.suffix.lower()
+            if suffix in STATIC_WALLPAPER_EXTS:
+                statics.append(entry)
+            elif suffix in ANIMATED_WALLPAPER_EXTS:
+                stem = entry.stem
+                key = stem[: -len(ANIMATED_SUFFIX)] if stem.lower().endswith(ANIMATED_SUFFIX) else stem
+                animated.setdefault(key.lower(), entry)
+
+    items: list[dict] = []
+    paired: set[str] = set()
+    for entry in statics:
+        pair = animated.get(entry.stem.lower())
+        if pair is not None:
+            paired.add(entry.stem.lower())
+        static_active = is_current(entry)
+        animated_active = pair is not None and is_current(pair)
+        items.append({
+            "theme": active_lucent,
+            "filename": entry.name,
+            "static": entry.name,
+            "animated": pair.name if pair is not None else None,
+            "label": prettify_wallpaper_name(entry.name),
+            "active": static_active or animated_active,
+            "active_kind": "animated" if animated_active else ("static" if static_active else None),
+            "url": url_for(entry.name),
+        })
+
+    # Animated clips without a static counterpart still get a card (no thumbnail image).
+    for key, clip in sorted(animated.items()):
+        if key in paired:
+            continue
+        clip_active = is_current(clip)
+        items.append({
+            "theme": active_lucent,
+            "filename": clip.name,
+            "static": None,
+            "animated": clip.name,
+            "label": prettify_wallpaper_name(clip.name),
+            "active": clip_active,
+            "active_kind": "animated" if clip_active else None,
+            "url": None,
+        })
+    return (active_lucent, items, current_kind)
+
+
+LUCENT_CONFIG_DIR = Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "lucent"
+AUTO_CONF = LUCENT_CONFIG_DIR / "auto-theme.conf"
+HYPR_DIR = Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "hypr"
+BINDINGS_LUA = HYPR_DIR / "bindings.lua"
+SHORTCUTS_LUA = HYPR_DIR / "lucent-shortcuts.lua"
+SYSTEMD_USER_DIR = Path(os.environ.get("XDG_CONFIG_HOME", str(HOME / ".config"))) / "systemd" / "user"
+DATA_HOME = Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share")))
+APP_DIR = Path(__file__).resolve().parent
+SHORTCUT_BEGIN = "-- BEGIN LUCENT FAMILIAR SHORTCUTS"
+SHORTCUT_END = "-- END LUCENT FAMILIAR SHORTCUTS"
+SHORTCUT_BLOCK = (
+    SHORTCUT_BEGIN + "\n"
+    "do\n"
+    "  local path = (os.getenv(\"XDG_CONFIG_HOME\") or (os.getenv(\"HOME\") .. \"/.config\")) .. \"/hypr/lucent-shortcuts.lua\"\n"
+    "  local f = io.open(path, \"r\")\n"
+    "  if f then\n"
+    "    f:close()\n"
+    "    dofile(path)\n"
+    "  end\n"
+    "end\n"
+    + SHORTCUT_END + "\n"
+)
+TIME_RE = re.compile(r"^([01]\d|2[0-3]):([0-5]\d)$")
+
+
+def bundled(*parts: str) -> Path | None:
+    for base in (APP_DIR, DATA_HOME / "lucent", APP_DIR.parent):
+        cand = base.joinpath(*parts)
+        if cand.is_file():
+            return cand
+    return None
+
+
+def read_auto_config() -> dict:
+    cfg = {"enabled": False, "light_at": "07:00", "dark_at": "19:00"}
+    if AUTO_CONF.is_file():
+        for line in AUTO_CONF.read_text(encoding="utf-8", errors="ignore").splitlines():
+            if "=" not in line or line.strip().startswith("#"):
+                continue
+            k, v = [x.strip() for x in line.split("=", 1)]
+            if k == "enabled":
+                cfg["enabled"] = v.lower() in ("1", "true", "yes", "on")
+            elif k in ("light_at", "dark_at") and TIME_RE.match(v):
+                cfg[k] = v
+    timer_on = False
+    if shutil.which("systemctl"):
+        rc, out, _ = run_cmd(["systemctl", "--user", "is-enabled", "lucent-auto-theme.timer"], timeout=4.0)
+        timer_on = rc == 0 and out.strip() == "enabled"
+    cfg["timer_enabled"] = timer_on
+    cfg["systemd_available"] = bool(shutil.which("systemctl"))
+    return cfg
+
+
+def write_auto_config(enabled: bool, light_at: str, dark_at: str) -> None:
+    LUCENT_CONFIG_DIR.mkdir(parents=True, exist_ok=True)
+    AUTO_CONF.write_text(
+        "# Lucent auto appearance schedule (managed by Lucent Settings)\n"
+        f"enabled = {'true' if enabled else 'false'}\n"
+        f"light_at = {light_at}\n"
+        f"dark_at = {dark_at}\n",
+        encoding="utf-8",
+    )
+
+
+def set_auto_timer(enable: bool) -> tuple[bool, str]:
+    if not shutil.which("systemctl"):
+        return (False, "systemctl not found; the schedule needs systemd user services")
+    if enable:
+        src_service = bundled("systemd", "lucent-auto-theme.service")
+        src_timer = bundled("systemd", "lucent-auto-theme.timer")
+        if not src_service or not src_timer:
+            return (False, "Lucent timer units are missing; re-run ./install.sh")
+        SYSTEMD_USER_DIR.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(src_service, SYSTEMD_USER_DIR / "lucent-auto-theme.service")
+        shutil.copyfile(src_timer, SYSTEMD_USER_DIR / "lucent-auto-theme.timer")
+        run_cmd(["systemctl", "--user", "daemon-reload"])
+        rc, _, err = run_cmd(["systemctl", "--user", "enable", "--now", "lucent-auto-theme.timer"])
+        if rc != 0 and "not running" in err:
+            # No user systemd session reachable (e.g. offline); still enable it for next login.
+            rc, _, err = run_cmd(["systemctl", "--user", "enable", "lucent-auto-theme.timer"])
+        if rc != 0:
+            return (False, err or "could not enable lucent-auto-theme.timer")
+        helper = HOME / ".local/bin/lucent-auto-theme"
+        if helper.is_file():
+            run_cmd([str(helper)], timeout=30.0)
+        return (True, "")
+    run_cmd(["systemctl", "--user", "disable", "--now", "lucent-auto-theme.timer"])
+    for name in ("lucent-auto-theme.timer", "lucent-auto-theme.service"):
+        try:
+            (SYSTEMD_USER_DIR / name).unlink()
+        except FileNotFoundError:
+            pass
+    run_cmd(["systemctl", "--user", "daemon-reload"])
+    return (True, "")
+
+
+def shortcuts_enabled() -> bool:
+    if not BINDINGS_LUA.is_file():
+        return False
+    return SHORTCUT_BEGIN in BINDINGS_LUA.read_text(encoding="utf-8", errors="ignore")
+
+
+def set_shortcuts(enable: bool) -> tuple[bool, str]:
+    HYPR_DIR.mkdir(parents=True, exist_ok=True)
+    text = BINDINGS_LUA.read_text(encoding="utf-8") if BINDINGS_LUA.is_file() else ""
+    if enable:
+        src = bundled("lucent-shortcuts.lua")
+        if not src:
+            return (False, "lucent-shortcuts.lua is missing; re-run ./install.sh")
+        shutil.copyfile(src, SHORTCUTS_LUA)
+        if SHORTCUT_BEGIN not in text:
+            if BINDINGS_LUA.is_file():
+                shutil.copyfile(BINDINGS_LUA, BINDINGS_LUA.with_suffix(".lua.lucent-backup"))
+            if text and not text.endswith("\n"):
+                text += "\n"
+            BINDINGS_LUA.write_text(text + "\n" + SHORTCUT_BLOCK, encoding="utf-8")
+    else:
+        if SHORTCUT_BEGIN in text:
+            shutil.copyfile(BINDINGS_LUA, BINDINGS_LUA.with_suffix(".lua.lucent-backup"))
+            pattern = re.compile(r"\n?" + re.escape(SHORTCUT_BEGIN) + r".*?" + re.escape(SHORTCUT_END) + r"\n?", re.S)
+            BINDINGS_LUA.write_text(pattern.sub("\n", text), encoding="utf-8")
+        try:
+            SHORTCUTS_LUA.unlink()
+        except FileNotFoundError:
+            pass
+    if shutil.which("hyprctl") and os.environ.get("HYPRLAND_INSTANCE_SIGNATURE"):
+        run_cmd(["hyprctl", "reload"], timeout=5.0)
+    return (True, "")
+
+
+# ---------------------------------------------------------------- glass engine
+
+def load_glass_engine():
+    """Import scripts/lucent-glass.py from the install share, next to this app, or the repo."""
+    import importlib.util
+    for cand in (
+        DATA_HOME / "lucent" / "scripts" / "lucent-glass.py",
+        APP_DIR / "lucent-glass.py",
+        APP_DIR.parent / "scripts" / "lucent-glass.py",
+    ):
+        if cand.is_file():
+            spec = importlib.util.spec_from_file_location("lucent_glass", cand)
+            if spec and spec.loader:
+                mod = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mod)
+                return mod
+    return None
+
+
+GLASS = load_glass_engine()
+
+
+def theme_shell_alphas() -> dict:
+    """background-alpha values of the active theme's shell.toml, for 'Theme' slider positions."""
+    out: dict = {}
+    theme_dir = STATE_DIR / "current" / "theme"
+    paths = [theme_dir / "shell.toml"] if (theme_dir / "shell.toml").is_file() else sorted(theme_dir.glob("shell.*.toml"))
+    for path in paths:
+      try:
+        section = ""
+        m = re.match(r"shell\.([A-Za-z0-9_-]+)\.toml$", path.name)
+        if m:
+            section = m.group(1)
+        for line in path.read_text(encoding="utf-8", errors="ignore").splitlines():
+            st = line.strip()
+            if st.startswith("[") and st.endswith("]"):
+                section = st[1:-1]
+            elif st.startswith("background-alpha") and "=" in st:
+                try:
+                    out[section] = float(st.split("=", 1)[1].split("#")[0].strip())
+                except ValueError:
+                    pass
+      except OSError:
+        pass
+    return out
+
+
+def glass_state() -> dict:
+    if GLASS is None:
+        return {"available": False}
+    cfg = GLASS.load()
+    installed = GLASS.GLASS_LUA.is_file() and GLASS.HYPRLAND_LUA.is_file() and GLASS.HOOK_BEGIN in GLASS.HYPRLAND_LUA.read_text(encoding="utf-8", errors="ignore")
+    out = dict(cfg)
+    out.update({
+        "available": True,
+        "installed": installed,
+        "glassy_windows": GLASS.glassy_windows_on(),
+        "lucent_theme_active": GLASS.current_theme_name() in GLASS.LUCENT_THEMES,
+        "theme_alphas": theme_shell_alphas(),
+    })
+    return out
+
+
+def glass_apply(cfg: dict, preset_changed: bool = False) -> tuple[bool, str]:
+    if GLASS is None:
+        return (False, "lucent-glass.py is missing; re-run ./install.sh")
+    cfg = GLASS.apply(cfg, reload=False)
+    if preset_changed:
+        GLASS.set_transparency_mode(cfg)
+        # The Omarchy mode decides whether the glassy toggle exists, which the
+        # generated lucent-glass.lua checks, so regenerate after switching it.
+        cfg = GLASS.apply(GLASS.load(), reload=False)
+    GLASS.reload_live()
+    return (True, "")
+
+
+def glass_update(payload: dict) -> tuple[bool, str]:
+    if GLASS is None:
+        return (False, "lucent-glass.py is missing; re-run ./install.sh")
+    cfg = GLASS.load()
+    key = str(payload.get("key", ""))
+    value = payload.get("value")
+    if key in GLASS.RANGES:
+        if value is None or value == "theme":
+            if GLASS.RANGES[key][2] is not None:
+                return (False, f"{key} needs a number")
+            cfg[key] = None
+        else:
+            try:
+                num = float(value)
+            except (TypeError, ValueError):
+                return (False, f"Invalid value for {key}")
+            # UI sends percentages for opacity/vibrancy sliders.
+            if payload.get("percent") and key not in GLASS.INTS:
+                num = num / 100.0
+            cfg[key] = GLASS.clamp(key, num)
+    elif key in GLASS.BOOLS:
+        cfg[key] = bool(value)
+    else:
+        return (False, f"Unknown glass setting: {key}")
+    # Changing window opacity while Omarchy windows are not Glassy: turn Glassy on
+    # so the blur stays behind inactive windows (Crisp Opaque is left by doing this).
+    preset_changed = False
+    if key in ("active_opacity", "inactive_opacity") and not GLASS.glassy_windows_on():
+        preset_changed = True
+        cfg["preset"] = "custom"
+    ok, err = glass_apply(cfg, preset_changed=False)
+    if preset_changed and ok:
+        if shutil.which("omarchy-hyprland-window-transparency"):
+            run_cmd(["omarchy-hyprland-window-transparency", "glassy"], timeout=30)
+        GLASS.apply(GLASS.load(), reload=True)
+    if not ok:
+        return (False, err)
+    label = key.replace("_", " ")
+    if key in GLASS.RANGES and cfg[key] is not None:
+        shown = f"{cfg[key]}" if key in GLASS.INTS else f"{round(float(cfg[key]) * 100)}%"
+        return (True, f"{label.capitalize()} set to {shown}")
+    if key in GLASS.BOOLS:
+        return (True, f"{label.capitalize()} {'on' if cfg[key] else 'off'}")
+    return (True, f"{label.capitalize()} follows the theme")
+
+
+def glass_preset(name: str) -> tuple[bool, str]:
+    if GLASS is None:
+        return (False, "lucent-glass.py is missing; re-run ./install.sh")
+    if name not in GLASS.PRESETS:
+        return (False, f"Unknown preset: {name}")
+    cur = GLASS.load()
+    cfg = GLASS.defaults()
+    cfg.update(GLASS.PRESETS[name])
+    # Keep the user's blur radius/depth/vibrancy choices unless leaving Crisp Opaque.
+    if name != "crisp-opaque":
+        for k in ("blur_size", "blur_passes", "blur_vibrancy", "blur_popups"):
+            cfg[k] = cur[k] if cur["blur_enabled"] else GLASS.defaults()[k]
+    if name == "crisp-opaque":
+        cfg["translucent_terminals"] = False
+    ok, err = glass_apply(cfg, preset_changed=True)
+    names = {"macos-focus": "macOS Focus", "full-glass": "Full Glass", "crisp-opaque": "Crisp Opaque"}
+    return (ok, f"Transparency preset: {names[name]}" if ok else err)
+
+
+def boot_status() -> dict:
+    root = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"))
+    logo = root / "default" / "splash" / "ui" / "Logo.qml"
+    if not logo.is_file():
+        return {"available": False, "installed": False}
+    try:
+        installed = "Lucent boot splash / login emblem" in logo.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        installed = False
+    return {"available": True, "installed": installed}
+
+
+def collect_state() -> dict:
+    theme_id = read_theme_id()
+    icons_id = read_icons_id()
+    layout_default = read_layout_default()
+    layout_current = read_layout_current(layout_default)
+    transparency = read_window_transparency()
+    bar_bg = read_bar_background()
+    dock = read_dock_state()
+    wp_theme, wallpapers, wallpaper_kind = read_wallpapers(theme_id)
+    ui_mode = "light" if theme_id == "lucent-light" else "dark"
+    return {
+        "theme": theme_id,
+        "ui_mode": ui_mode,
+        "icons": icons_id,
+        "layout_default": layout_default,
+        "layout_current": layout_current,
+        "window_transparency": transparency,
+        "bar_background": bar_bg,
+        "dock": dock,
+        "wallpaper_theme": wp_theme,
+        "wallpapers": wallpapers,
+        "wallpaper_kind": wallpaper_kind,
+        "omarchy_available": bool(shutil.which("omarchy") or shutil.which("omarchy-theme-set")),
+        "auto_appearance": read_auto_config(),
+        "familiar_shortcuts": shortcuts_enabled(),
+        "boot": boot_status(),
+        "glass": glass_state(),
+    }
+
+
+def handle_action(payload: dict) -> tuple[bool, str, list[str]]:
+    action = str(payload.get("action", "")).strip()
+    warnings: list[str] = []
+
+    if action == "set_theme":
+        val = str(payload.get("value", ""))
+        if val not in ALLOWED_THEMES:
+            return (False, f"Invalid theme: {val}", warnings)
+        rc, _, err = run_omarchy([val], direct_bin="omarchy-theme-set")
+        return (rc == 0, f"Switched theme to {val}" if rc == 0 else (err or f"Failed to set theme {val}"), warnings)
+
+    if action == "set_icons":
+        val = str(payload.get("value", ""))
+        if val not in ALLOWED_ICONS:
+            return (False, f"Invalid icon set: {val}", warnings)
+        rc, _, err = run_omarchy([val], direct_bin="omarchy-icons-set")
+        return (rc == 0, f"Switched icons to {val}" if rc == 0 else (err or f"Failed to set icons to {val}"), warnings)
+
+    if action == "set_layout":
+        val = str(payload.get("value", ""))
+        if val not in ALLOWED_LAYOUTS:
+            return (False, f"Invalid layout: {val}", warnings)
+        rc1, _, err1 = run_omarchy([val], direct_bin="omarchy-hyprland-workspace-layout-default")
+        rc2, _, err2 = run_omarchy([val], direct_bin="omarchy-hyprland-workspace-layout-toggle")
+        if rc1 != 0 and rc2 != 0:
+            return (False, err1 or err2 or f"Failed to set layout to {val}", warnings)
+        if rc1 != 0:
+            warnings.append(f"Default layout: {err1}")
+        if rc2 != 0:
+            warnings.append(f"Active workspace: {err2}")
+        return (True, f"Window mode set to {val}", warnings)
+
+    if action == "set_transparency":
+        val = str(payload.get("value", ""))
+        if val not in ALLOWED_TRANSPARENCY:
+            return (False, f"Invalid transparency: {val}", warnings)
+        rc, _, err = run_omarchy([val], direct_bin="omarchy-hyprland-window-transparency")
+        return (rc == 0, f"Window glass set to {val}" if rc == 0 else (err or f"Failed to set window glass to {val}"), warnings)
+
+    if action == "set_bar_background":
+        val = str(payload.get("value", ""))
+        if val not in ALLOWED_BAR_BG:
+            return (False, f"Invalid bar background: {val}", warnings)
+        rc, _, err = run_omarchy(["background", val], direct_bin="omarchy-bar")
+        return (rc == 0, f"Top bar set to {val}" if rc == 0 else (err or f"Failed to set bar background to {val}"), warnings)
+
+    if action == "set_dock_background":
+        val = str(payload.get("value", ""))
+        if val not in ALLOWED_DOCK_BG:
+            return (False, f"Invalid dock background: {val}", warnings)
+        rc, _, err = run_omarchy(["background", val], direct_bin="omarchy-dock")
+        return (rc == 0, f"Dock background set to {val}" if rc == 0 else (err or "Dock background requires Omarchy 4.6+"), warnings)
+
+    if action == "set_dock_position":
+        val = str(payload.get("value", ""))
+        if val not in ALLOWED_DOCK_POS:
+            return (False, f"Invalid dock position: {val}", warnings)
+        rc, _, err = run_omarchy(["position", val], direct_bin="omarchy-dock")
+        return (rc == 0, f"Dock position set to {val}" if rc == 0 else (err or f"Failed to set dock position to {val}"), warnings)
+
+    if action == "set_dock_visibility":
+        val = str(payload.get("value", ""))
+        if val not in ALLOWED_DOCK_VIS:
+            return (False, f"Invalid dock visibility: {val}", warnings)
+        rc, _, err = run_omarchy(["visibility", val], direct_bin="omarchy-dock")
+        return (rc == 0, f"Dock visibility set to {val}" if rc == 0 else (err or f"Failed to set dock visibility to {val}"), warnings)
+
+    if action == "set_wallpaper":
+        theme = str(payload.get("theme", ""))
+        filename = str(payload.get("filename", ""))
+        if theme not in ALLOWED_THEMES or not safe_wallpaper_name(filename):
+            return (False, "Invalid wallpaper selection", warnings)
+        target = resolve_wallpaper(theme, filename)
+        if target is None:
+            return (False, f"Wallpaper not found: {filename}", warnings)
+        rc, _, err = run_omarchy([str(target)], direct_bin="omarchy-theme-bg-set")
+        kind = " (animated)" if target.suffix.lower() in ANIMATED_WALLPAPER_EXTS else ""
+        return (rc == 0, f"Applied wallpaper: {prettify_wallpaper_name(filename)}{kind}" if rc == 0 else (err or "Failed to apply wallpaper"), warnings)
+
+    if action == "next_wallpaper":
+        rc, _, err = run_omarchy([], direct_bin="omarchy-theme-bg-next")
+        return (rc == 0, "Switched to next wallpaper" if rc == 0 else (err or "Failed to switch wallpaper"), warnings)
+
+    if action == "set_auto_appearance":
+        enabled = bool(payload.get("enabled"))
+        cur = read_auto_config()
+        light_at = str(payload.get("light_at") or cur["light_at"])
+        dark_at = str(payload.get("dark_at") or cur["dark_at"])
+        if not TIME_RE.match(light_at) or not TIME_RE.match(dark_at):
+            return (False, "Times must be HH:MM (24-hour)", warnings)
+        if enabled:
+            ok, err = set_auto_timer(True)
+            if not ok:
+                return (False, err, warnings)
+            write_auto_config(True, light_at, dark_at)
+            helper = HOME / ".local/bin/lucent-auto-theme"
+            if helper.is_file():
+                run_cmd([str(helper)], timeout=30.0)
+            return (True, f"Auto Appearance on: Light at {light_at}, Dark at {dark_at}", warnings)
+        write_auto_config(False, light_at, dark_at)
+        ok, err = set_auto_timer(False)
+        if not ok and cur["timer_enabled"]:
+            return (False, err, warnings)
+        return (True, "Auto Appearance off; timer removed", warnings)
+
+    if action == "set_familiar_shortcuts":
+        enabled = bool(payload.get("enabled"))
+        ok, err = set_shortcuts(enabled)
+        if not ok:
+            return (False, err, warnings)
+        return (True, "Familiar Shortcuts on" if enabled else "Familiar Shortcuts off", warnings)
+
+    if action == "set_glass":
+        return (*glass_update(payload), warnings)
+
+    if action == "set_glass_preset":
+        return (*glass_preset(str(payload.get("value", ""))), warnings)
+
+    if action == "reset_glass":
+        ok, err = glass_apply(GLASS.defaults(), preset_changed=True) if GLASS else (False, "lucent-glass.py is missing")
+        return (ok, "Transparency & blur reset to macOS Focus" if ok else err, warnings)
+
+    if action == "apply_preset":
+        variant = str(payload.get("variant", "lucent-dark"))
+        if variant not in ALLOWED_THEMES:
+            variant = "lucent-dark"
+        steps = [
+            ("theme", run_omarchy([variant], direct_bin="omarchy-theme-set")),
+            ("icons", run_omarchy(["lucent"], direct_bin="omarchy-icons-set")),
+            ("default layout", run_omarchy(["floating"], direct_bin="omarchy-hyprland-workspace-layout-default")),
+            ("active layout", run_omarchy(["floating"], direct_bin="omarchy-hyprland-workspace-layout-toggle")),
+            ("window glass", run_omarchy(["glassy"], direct_bin="omarchy-hyprland-window-transparency")),
+            ("bar background", run_omarchy(["background", "glassy"], direct_bin="omarchy-bar")),
+            ("dock position", run_omarchy(["position", "bottom"], direct_bin="omarchy-dock")),
+            ("dock visibility", run_omarchy(["visibility", "always"], direct_bin="omarchy-dock")),
+            ("dock background", run_omarchy(["background", "glassy"], direct_bin="omarchy-dock")),
+        ]
+        if GLASS is not None:
+            g_ok, g_err = glass_apply(GLASS.defaults(), preset_changed=False)
+            if not g_ok:
+                warnings.append(f"macOS Focus transparency: {g_err}")
+        for label, (rc, _, err) in steps:
+            if rc != 0:
+                warnings.append(f"{label}: {err or 'unavailable'}")
+        return (True, f"Applied full Lucent preset ({variant})", warnings)
+
+    return (False, f"Unknown action: {action}", warnings)
+
+
+def load_icon_svg() -> bytes:
+    for p in ICON_PATH_CANDIDATES:
+        if p.is_file():
+            return p.read_bytes()
+    return (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">'
+        b'<rect width="64" height="64" rx="16" fill="#2A3548"/>'
+        b'<rect x="14" y="20" width="36" height="6" rx="3" fill="#66B2FF"/>'
+        b'<circle cx="38" cy="23" r="6" fill="#FFFFFF"/>'
+        b'<rect x="14" y="38" width="36" height="6" rx="3" fill="#5EEAD4"/>'
+        b'<circle cx="26" cy="41" r="6" fill="#FFFFFF"/>'
+        b"</svg>"
+    )
+
+
+HTML_TEMPLATE = """<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Lucent Settings</title>
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
+<style>
+  :root {
+    --radius-card: 18px;
+    --font: "Inter", "Cantarell", "Noto Sans", system-ui, sans-serif;
+  }
+  body[data-mode="dark"] {
+    --bg-a: #0E131D;
+    --bg-b: #161F30;
+    --bg-glow-1: rgba(86, 152, 255, 0.24);
+    --bg-glow-2: rgba(56, 211, 189, 0.14);
+    --card-bg: rgba(25, 33, 48, 0.74);
+    --card-border: rgba(255, 255, 255, 0.11);
+    --card-highlight: rgba(255, 255, 255, 0.065);
+    --text: #F2F5FA;
+    --muted: #98A6BD;
+    --seg-bg: rgba(10, 14, 22, 0.48);
+    --seg-border: rgba(255, 255, 255, 0.08);
+    --seg-hover: rgba(255, 255, 255, 0.07);
+    --seg-active-bg: linear-gradient(180deg, rgba(102, 178, 255, 0.34), rgba(59, 130, 246, 0.24));
+    --seg-active-border: rgba(130, 192, 255, 0.55);
+    --seg-active-text: #FFFFFF;
+    --primary-bg: linear-gradient(180deg, #5BA8FF, #2E73EB);
+    --primary-hover: linear-gradient(180deg, #6EB4FF, #3B82F6);
+    --primary-shadow: 0 8px 22px rgba(46, 115, 235, 0.36);
+    --badge-bg: rgba(255, 255, 255, 0.085);
+    --toast-bg: rgba(22, 29, 42, 0.94);
+    --shadow: 0 18px 42px rgba(0, 0, 0, 0.36);
+  }
+  body[data-mode="light"] {
+    --bg-a: #E6EDF6;
+    --bg-b: #F4F7FB;
+    --bg-glow-1: rgba(59, 130, 246, 0.16);
+    --bg-glow-2: rgba(20, 184, 166, 0.12);
+    --card-bg: rgba(255, 255, 255, 0.80);
+    --card-border: rgba(15, 23, 42, 0.09);
+    --card-highlight: rgba(255, 255, 255, 0.90);
+    --text: #141B29;
+    --muted: #58657A;
+    --seg-bg: rgba(15, 23, 42, 0.055);
+    --seg-border: rgba(15, 23, 42, 0.08);
+    --seg-hover: rgba(15, 23, 42, 0.06);
+    --seg-active-bg: linear-gradient(180deg, #FFFFFF, #F0F6FF);
+    --seg-active-border: rgba(37, 99, 235, 0.42);
+    --seg-active-text: #1D4ED8;
+    --primary-bg: linear-gradient(180deg, #3B82F6, #2563EB);
+    --primary-hover: linear-gradient(180deg, #4B8EF8, #1D4ED8);
+    --primary-shadow: 0 8px 20px rgba(37, 99, 235, 0.28);
+    --badge-bg: rgba(15, 23, 42, 0.065);
+    --toast-bg: rgba(255, 255, 255, 0.96);
+    --shadow: 0 14px 34px rgba(15, 23, 42, 0.08);
+  }
+  .switch { position: relative; width: 42px; height: 24px; border-radius: 999px; border: 1px solid var(--seg-border); background: var(--seg-bg); cursor: pointer; transition: background .18s; flex-shrink: 0; }
+  .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.3); transition: transform .18s; }
+  .switch[aria-checked="true"] { background: #2E73EB; border-color: #2E73EB; }
+  .switch[aria-checked="true"]::after { transform: translateX(18px); }
+  .toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+  .toggle-text { display: flex; flex-direction: column; gap: 2px; }
+  .time-row { display: flex; gap: 10px; margin-top: 10px; }
+  .time-field { flex: 1; display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--muted); }
+  .time-field input { font: inherit; font-size: 13px; color: var(--text); padding: 6px 9px; border-radius: 10px; border: 1px solid var(--seg-border); background: var(--seg-bg); color-scheme: dark light; }
+  .status-line { margin-top: 8px; font-size: 11.5px; color: var(--muted); line-height: 1.45; }
+  .status-line code { font-size: 11px; }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    min-height: 100%;
+    font-family: var(--font);
+    color: var(--text);
+    background:
+      radial-gradient(640px 380px at 14% 6%, var(--bg-glow-1), transparent 68%),
+      radial-gradient(560px 360px at 88% 12%, var(--bg-glow-2), transparent 66%),
+      linear-gradient(160deg, var(--bg-a), var(--bg-b));
+    -webkit-font-smoothing: antialiased;
+    overflow-x: hidden;
+    overflow-y: auto;
+  }
+  .shell {
+    max-width: 900px;
+    margin: 0 auto;
+    padding: 14px 18px 16px;
+    display: flex;
+    flex-direction: column;
+    gap: 11px;
+  }
+  .header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 11px 16px;
+    border-radius: var(--radius-card);
+    background: var(--card-bg);
+    border: 1px solid var(--card-border);
+    box-shadow: var(--shadow), inset 0 1px 0 var(--card-highlight);
+    backdrop-filter: blur(22px) saturate(145%);
+  }
+  .brand { display: flex; align-items: center; gap: 13px; }
+  .brand img { width: 44px; height: 44px; border-radius: 11px; flex-shrink: 0; }
+  .brand h1 { font-size: 18px; font-weight: 650; letter-spacing: -0.02em; line-height: 1.2; }
+  .brand-sub { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: 12px; color: var(--muted); }
+  .pill-status {
+    display: inline-flex; align-items: center; gap: 6px; padding: 2px 9px;
+    border-radius: 999px; background: var(--badge-bg); font-size: 11.5px; font-weight: 550; color: var(--text);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: #34D399; box-shadow: 0 0 8px rgba(52, 211, 153, 0.7); }
+  .btn-primary {
+    appearance: none; border: 1px solid rgba(255, 255, 255, 0.22); background: var(--primary-bg);
+    color: #FFFFFF; font-family: inherit; font-size: 13px; font-weight: 600;
+    padding: 10px 16px; border-radius: 12px; cursor: pointer; box-shadow: var(--primary-shadow);
+    transition: transform 0.12s ease; white-space: nowrap;
+  }
+  .btn-primary:hover { background: var(--primary-hover); transform: translateY(-1px); }
+  .btn-primary:disabled { opacity: 0.55; cursor: wait; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
+  .col { display: flex; flex-direction: column; gap: 13px; }
+  .card {
+    padding: 12px 15px; border-radius: var(--radius-card); background: var(--card-bg);
+    border: 1px solid var(--card-border); box-shadow: var(--shadow), inset 0 1px 0 var(--card-highlight);
+    backdrop-filter: blur(22px) saturate(145%); display: flex; flex-direction: column; gap: 8px;
+  }
+  .card-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+  .card-title { font-size: 13.5px; font-weight: 650; letter-spacing: -0.01em; }
+  .card-hint { font-size: 11.5px; color: var(--muted); }
+  .control-row { display: flex; flex-direction: column; gap: 5px; }
+  .control-label { display: flex; align-items: center; justify-content: space-between; font-size: 11.5px; font-weight: 550; color: var(--muted); }
+  .seg {
+    display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; gap: 4px; padding: 4px;
+    border-radius: 13px; background: var(--seg-bg); border: 1px solid var(--seg-border);
+  }
+  .seg button {
+    appearance: none; border: 1px solid transparent; background: transparent; color: var(--muted);
+    font-family: inherit; font-size: 12.5px; font-weight: 550; padding: 6px 6px; border-radius: 9px;
+    cursor: pointer; transition: all 0.14s ease; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .seg button:hover:not(:disabled):not(.active) { background: var(--seg-hover); color: var(--text); }
+  .seg button.active {
+    background: var(--seg-active-bg); border-color: var(--seg-active-border);
+    color: var(--seg-active-text); box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+  }
+  .seg button:disabled { opacity: 0.38; cursor: not-allowed; }
+  .btn-ghost {
+    appearance: none; border: 1px solid var(--seg-border); background: var(--seg-bg); color: var(--text);
+    font-family: inherit; font-size: 12px; font-weight: 550; padding: 6px 11px; border-radius: 9px; cursor: pointer;
+  }
+  .btn-ghost:hover { background: var(--seg-hover); }
+  .wp-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .wp-card {
+    position: relative; border-radius: 13px; overflow: hidden; border: 2px solid transparent;
+    background: var(--seg-bg); cursor: pointer; transition: transform 0.14s ease, border-color 0.14s ease;
+    text-align: left; padding: 0; font-family: inherit;
+  }
+  .wp-card:hover { transform: translateY(-2px); }
+  .wp-card.active { border-color: #4D96FF; box-shadow: 0 0 0 3px rgba(77, 150, 255, 0.22); }
+  .wp-thumb { display: block; width: 100%; aspect-ratio: 21 / 9; object-fit: cover; }
+  .wp-meta { display: flex; align-items: center; justify-content: space-between; padding: 7px 10px; font-size: 12px; font-weight: 550; color: var(--text); }
+  .wp-check { font-size: 11px; color: #4D96FF; font-weight: 700; white-space: nowrap; }
+  .wp-actions { display: flex; align-items: center; gap: 8px; }
+  .seg.seg-mini { padding: 3px; gap: 3px; border-radius: 10px; }
+  .seg.seg-mini button { font-size: 12px; padding: 4px 11px; border-radius: 7px; }
+  .wp-live {
+    position: absolute; top: 7px; right: 7px; display: inline-flex; align-items: center; gap: 4px;
+    padding: 2px 7px 2px 6px; border-radius: 999px; font-size: 9.5px; font-weight: 700; letter-spacing: 0.08em;
+    color: #FFFFFF; background: rgba(12, 16, 26, 0.42); border: 1px solid rgba(255, 255, 255, 0.38);
+    backdrop-filter: blur(10px) saturate(150%); -webkit-backdrop-filter: blur(10px) saturate(150%);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22); pointer-events: none;
+  }
+  .wp-live::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #6EE7B7; box-shadow: 0 0 6px rgba(110, 231, 183, 0.9); }
+  .wp-thumb-empty { display: block; width: 100%; aspect-ratio: 21 / 9; background: var(--seg-bg); }
+  .toast {
+    position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%) translateY(20px);
+    opacity: 0; pointer-events: none; padding: 9px 16px; border-radius: 999px; background: var(--toast-bg);
+    border: 1px solid var(--card-border); box-shadow: 0 12px 30px rgba(0, 0, 0, 0.28);
+    backdrop-filter: blur(18px); font-size: 12.5px; font-weight: 550; color: var(--text);
+    transition: opacity 0.18s ease, transform 0.18s ease; z-index: 50;
+  }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+  .toast.error { border-color: rgba(248, 113, 113, 0.5); }
+  .slider-row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px; }
+  .slider-row .slider-name { font-size: 12.5px; font-weight: 550; color: var(--text); }
+  .slider-row .slider-val { font-size: 12px; font-weight: 600; color: var(--muted); font-variant-numeric: tabular-nums; min-width: 84px; text-align: right; white-space: nowrap; }
+  .slider-row input[type=range] { grid-column: 1 / -1; width: 100%; margin: 2px 0 0; accent-color: #2E73EB; height: 20px; cursor: pointer; }
+  .slider-row input[type=range]:disabled { opacity: 0.4; cursor: not-allowed; }
+  .slider-row.is-theme .slider-val { font-weight: 500; font-style: italic; }
+  .sub-note { font-size: 11px; color: var(--muted); line-height: 1.4; }
+  .divider { height: 1px; background: var(--card-border); margin: 2px 0; }
+  .link-btn { appearance: none; border: 0; background: none; color: #2E73EB; font: inherit; font-size: 11.5px; font-weight: 600; cursor: pointer; padding: 0; }
+  @media (max-width: 720px) { .grid, .wp-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body data-mode="dark">
+  <div class="shell">
+    <header class="header">
+      <div class="brand">
+        <img src="/icon.svg" alt="Lucent Settings">
+        <div>
+          <h1>Lucent Settings</h1>
+          <div class="brand-sub">
+            <span>Omarchy 4.6+ Control Center</span>
+            <span class="pill-status"><span class="dot"></span><span id="status-pill">Loading...</span></span>
+          </div>
+        </div>
+      </div>
+      <button class="btn-primary" id="btn-preset">Apply Full Lucent Preset</button>
+    </header>
+
+    <div class="grid">
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Appearance</span>
+            <span class="card-hint">Theme &amp; color mode</span>
+          </div>
+          <div class="seg" data-group="theme">
+            <button data-value="lucent-dark">Dark</button>
+            <button data-value="lucent-light">Light</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Icon Set</span>
+            <span class="card-hint">211 squircle icons</span>
+          </div>
+          <div class="seg" data-group="icons">
+            <button data-value="lucent">Lucent</button>
+            <button data-value="lucent-glass">Glass</button>
+            <button data-value="papercraft">Papercraft</button>
+            <button data-value="original">Original</button>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Window Mode</span>
+            <span class="card-hint">Active workspace &amp; default</span>
+          </div>
+          <div class="seg" data-group="layout">
+            <button data-value="floating">Floating</button>
+            <button data-value="dwindle">Tiling</button>
+            <button data-value="scrolling">Scrolling</button>
+          </div>
+        </section>
+      </div>
+
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Top Bar</span>
+            <span class="card-hint">Compositor frosted blur</span>
+          </div>
+          <div class="status-line" id="glass-summary" style="margin-top:0">macOS Focus: the active window stays solid; inactive windows soften.</div>
+          <div class="control-row">
+            <div class="control-label"><span>Top Bar Background</span></div>
+            <div class="seg" data-group="bar_background">
+              <button data-value="glassy">Glassy</button>
+              <button data-value="opaque">Opaque</button>
+              <button data-value="none">None</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Dock</span>
+            <span class="card-hint">Shelf, edge &amp; visibility</span>
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Shelf Background</span><span id="dock-bg-note"></span></div>
+            <div class="seg" data-group="dock_background">
+              <button data-value="glassy">Glassy</button>
+              <button data-value="auto">Auto</button>
+              <button data-value="none">None</button>
+            </div>
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Position</span></div>
+            <div class="seg" data-group="dock_position">
+              <button data-value="bottom">Bottom</button>
+              <button data-value="left">Left</button>
+              <button data-value="right">Right</button>
+              <button data-value="top">Top</button>
+            </div>
+          </div>
+          <div class="control-row">
+            <div class="control-label"><span>Visibility</span></div>
+            <div class="seg" data-group="dock_visibility">
+              <button data-value="always">Always</button>
+              <button data-value="first-app">First App</button>
+              <button data-value="hidden">Hidden</button>
+              <button data-value="off">Off</button>
+            </div>
+          </div>
+        </section>
+      </div>
+    </div>
+
+    <div class="grid">
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Auto Appearance</span>
+            <span class="card-hint">Light &amp; Dark by time of day</span>
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-text">
+              <span class="control-label">Switch automatically</span>
+              <span class="card-hint">Uses a systemd user timer</span>
+            </div>
+            <button class="switch" id="toggle-auto" role="switch" aria-checked="false" aria-label="Auto Appearance"></button>
+          </div>
+          <div class="time-row">
+            <label class="time-field">Light from<input type="time" id="auto-light" value="07:00"></label>
+            <label class="time-field">Dark from<input type="time" id="auto-dark" value="19:00"></label>
+          </div>
+          <div class="status-line" id="auto-status"></div>
+        </section>
+      </div>
+      <div class="col">
+        <section class="card">
+          <div class="card-head">
+            <span class="card-title">Familiar Shortcuts</span>
+            <span class="card-hint">Optional, off by default</span>
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-text">
+              <span class="control-label">Add extra shortcuts</span>
+              <span class="card-hint">Super + H minimize &middot; Super + Shift + H Lucent Settings</span>
+            </div>
+            <button class="switch" id="toggle-shortcuts" role="switch" aria-checked="false" aria-label="Familiar Shortcuts"></button>
+          </div>
+          <div class="status-line">Omarchy already maps Super + C / V / X, Super + W / Q and Super + Space. Turning this off removes only the added lines from <code>~/.config/hypr/bindings.lua</code>.</div>
+        </section>
+      </div>
+    </div>
+
+    <section class="card" id="glass-card">
+      <div class="card-head">
+        <div><span class="card-title">Transparency &amp; Blur</span><span class="card-hint" style="margin-left:8px">macOS-style focus &middot; applies live</span></div>
+        <button class="link-btn" id="btn-glass-reset" type="button">Reset to macOS Focus</button>
+      </div>
+      <div class="control-row">
+        <div class="control-label"><span>Transparency Preset</span><span id="glass-preset-note"></span></div>
+        <div class="seg" data-group="glass_preset">
+          <button data-value="macos-focus">macOS Focus</button>
+          <button data-value="full-glass">Full Glass</button>
+          <button data-value="crisp-opaque">Crisp Opaque</button>
+          <button data-value="custom" id="preset-custom">Custom</button>
+        </div>
+      </div>
+      <div class="grid">
+        <div class="col">
+          <div class="card-head"><span class="card-title">Windows</span><span class="card-hint">Hyprland opacity rules</span></div>
+          <div class="slider-row" id="row-active_opacity">
+            <span class="slider-name">Active Window Opacity</span><span class="slider-val" id="val-active_opacity"></span>
+            <input type="range" id="sl-active_opacity" data-key="active_opacity" min="70" max="100" step="1" data-unit="%" aria-label="Active Window Opacity">
+          </div>
+          <div class="slider-row" id="row-inactive_opacity">
+            <span class="slider-name">Inactive Window Opacity</span><span class="slider-val" id="val-inactive_opacity"></span>
+            <input type="range" id="sl-inactive_opacity" data-key="inactive_opacity" min="50" max="100" step="1" data-unit="%" aria-label="Inactive Window Opacity">
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-text"><span class="control-label">Translucent Terminals</span><span class="card-hint">Terminals keep a subtle frost while focused</span></div>
+            <button class="switch" id="toggle-terminals" role="switch" aria-checked="false" aria-label="Translucent Terminals"></button>
+          </div>
+          <div class="slider-row" id="row-terminal_opacity">
+            <span class="slider-name">Terminal Opacity</span><span class="slider-val" id="val-terminal_opacity"></span>
+            <input type="range" id="sl-terminal_opacity" data-key="terminal_opacity" min="60" max="100" step="1" data-unit="%" aria-label="Terminal Opacity">
+          </div>
+          <div class="divider"></div>
+          <div class="card-head"><span class="card-title">Background Blur</span><span class="card-hint">Behind windows, bar, dock &amp; overlays</span></div>
+          <div class="toggle-row">
+            <div class="toggle-text"><span class="control-label">Blur</span><span class="card-hint">Frosted blur behind see-through surfaces</span></div>
+            <button class="switch" id="toggle-blur" role="switch" aria-checked="false" aria-label="Blur"></button>
+          </div>
+          <div class="slider-row" id="row-blur_size">
+            <span class="slider-name">Blur Radius (Size)</span><span class="slider-val" id="val-blur_size"></span>
+            <input type="range" id="sl-blur_size" data-key="blur_size" min="1" max="16" step="1" data-unit="" aria-label="Blur Radius (Size)">
+          </div>
+          <div class="slider-row" id="row-blur_passes">
+            <span class="slider-name">Blur Depth (Passes)</span><span class="slider-val" id="val-blur_passes"></span>
+            <input type="range" id="sl-blur_passes" data-key="blur_passes" min="1" max="5" step="1" data-unit="" aria-label="Blur Depth (Passes)">
+          </div>
+          <div class="slider-row" id="row-blur_vibrancy">
+            <span class="slider-name">Vibrancy</span><span class="slider-val" id="val-blur_vibrancy"></span>
+            <input type="range" id="sl-blur_vibrancy" data-key="blur_vibrancy" min="0" max="100" step="1" data-unit="%" aria-label="Vibrancy">
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-text"><span class="control-label">Blur Popups &amp; Menus</span><span class="card-hint">Blur behind app popups and menus</span></div>
+            <button class="switch" id="toggle-blur-popups" role="switch" aria-checked="false" aria-label="Blur Popups &amp; Menus"></button>
+          </div>
+        </div>
+        <div class="col">
+          <div class="card-head"><span class="card-title">Top Bar &amp; Dock</span><span class="card-hint">Shell surfaces</span></div>
+          <div class="slider-row" id="row-bar_opacity">
+            <span class="slider-name">Top Bar Opacity</span><span class="slider-val" id="val-bar_opacity"></span>
+            <input type="range" id="sl-bar_opacity" data-key="bar_opacity" min="0" max="100" step="1" data-unit="%" aria-label="Top Bar Opacity">
+          </div>
+          <div class="sub-note">A Glassy bar is drawn by Omarchy at no more than 35% opacity, so higher values only show when the bar background is Opaque. Use theme default to undo.</div>
+          <div class="toggle-row">
+            <div class="toggle-text"><span class="control-label">Top Bar Blur</span><span class="card-hint">Blur the wallpaper behind the bar</span></div>
+            <button class="switch" id="toggle-bar-blur" role="switch" aria-checked="false" aria-label="Top Bar Blur"></button>
+          </div>
+          <div class="divider"></div>
+          <div class="toggle-row">
+            <div class="toggle-text"><span class="control-label">Dock Blur</span><span class="card-hint">Blur behind the dock shelf</span></div>
+            <button class="switch" id="toggle-dock-blur" role="switch" aria-checked="false" aria-label="Dock Blur"></button>
+          </div>
+          <div class="sub-note">Omarchy draws the dock shelf at a fixed 35% tint and has no dock opacity setting, so the dock offers blur and its Glassy / Auto / None style above.</div>
+          <div class="divider"></div>
+          <div class="card-head"><span class="card-title">Overlays &amp; Popups</span><span class="card-hint">Launcher, notifications, menus, lock</span></div>
+          <div class="slider-row" id="row-launcher_opacity">
+            <span class="slider-name">Launcher Opacity</span><span class="slider-val" id="val-launcher_opacity"></span>
+            <input type="range" id="sl-launcher_opacity" data-key="launcher_opacity" min="30" max="100" step="1" data-unit="%" aria-label="Launcher Opacity">
+          </div>
+          <div class="slider-row" id="row-notifications_opacity">
+            <span class="slider-name">Notifications Opacity</span><span class="slider-val" id="val-notifications_opacity"></span>
+            <input type="range" id="sl-notifications_opacity" data-key="notifications_opacity" min="30" max="100" step="1" data-unit="%" aria-label="Notifications Opacity">
+          </div>
+          <div class="slider-row" id="row-menu_opacity">
+            <span class="slider-name">Menus &amp; Popups Opacity</span><span class="slider-val" id="val-menu_opacity"></span>
+            <input type="range" id="sl-menu_opacity" data-key="menu_opacity" min="30" max="100" step="1" data-unit="%" aria-label="Menus &amp; Popups Opacity">
+          </div>
+          <div class="slider-row" id="row-lock_opacity">
+            <span class="slider-name">Lock Screen Card Opacity</span><span class="slider-val" id="val-lock_opacity"></span>
+            <input type="range" id="sl-lock_opacity" data-key="lock_opacity" min="20" max="100" step="1" data-unit="%" aria-label="Lock Screen Card Opacity">
+          </div>
+          <div class="toggle-row">
+            <div class="toggle-text"><span class="control-label">Overlay Blur</span><span class="card-hint">Blur behind launcher, notifications, OSD &amp; dialogs</span></div>
+            <button class="switch" id="toggle-overlay-blur" role="switch" aria-checked="false" aria-label="Overlay Blur"></button>
+          </div>
+          <div class="sub-note">Opacity sliders marked <i>Theme</i> follow the active Lucent theme. Double-click a slider to return it to the theme.</div>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <span class="card-title">Boot Splash &amp; Login Screen</span>
+        <span class="card-hint" id="boot-state">Checking...</span>
+      </div>
+      <div class="status-line">Omarchy 4.6 draws the boot unlock splash and the greetd login screen with one Quickshell window, colored from the active theme. The optional Lucent emblem replaces its logo. It needs administrator rights, so it is installed from a terminal:<br><code>./install-boot.sh</code> &nbsp;to install &nbsp;&middot;&nbsp; <code>./install-boot.sh --restore</code> &nbsp;to revert</div>
+    </section>
+
+    <section class="card">
+      <div class="card-head">
+        <div>
+          <span class="card-title">Wallpapers</span>
+          <span class="card-hint" id="wp-theme-label" style="margin-left:8px;">5120x2160 ultrawide</span>
+        </div>
+        <div class="wp-actions">
+          <div class="seg seg-mini" id="wp-mode" role="group" aria-label="Static or animated wallpapers">
+            <button type="button" data-mode="static" aria-pressed="false">Static</button>
+            <button type="button" data-mode="animated" aria-pressed="false">Animated</button>
+          </div>
+          <button class="btn-ghost" id="btn-next-wp">Next Wallpaper</button>
+        </div>
+      </div>
+      <div class="wp-grid" id="wp-grid"></div>
+    </section>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+<script>
+  var TOKEN = "__LUCENT_TOKEN__";
+  var currentState = null;
+  var toastTimer = null;
+
+  function showToast(msg, isError) {
+    var el = document.getElementById("toast");
+    el.textContent = msg;
+    el.className = "toast show" + (isError ? " error" : "");
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(function() { el.classList.remove("show"); }, 2600);
+  }
+
+  function setGroupActive(group, value, disabled) {
+    var buttons = document.querySelectorAll('.seg[data-group="' + group + '"] button');
+    buttons.forEach(function(btn) {
+      btn.classList.toggle("active", btn.dataset.value === value);
+      btn.disabled = Boolean(disabled);
+    });
+  }
+
+  function renderState(s) {
+    currentState = s;
+    document.body.dataset.mode = s.ui_mode || "dark";
+    document.getElementById("status-pill").textContent = s.theme + " · " + s.layout_default;
+
+    setGroupActive("theme", s.theme, false);
+    setGroupActive("icons", s.icons, false);
+    setGroupActive("layout", s.layout_default, false);
+    setGroupActive("transparency", s.window_transparency, false);
+    setGroupActive("bar_background", s.bar_background, false);
+
+    var dockBgSupported = Boolean(s.dock && s.dock.background_supported);
+    setGroupActive("dock_background", dockBgSupported ? s.dock.background : null, !dockBgSupported);
+    document.getElementById("dock-bg-note").textContent = dockBgSupported ? "" : "Requires Omarchy 4.6+";
+
+    setGroupActive("dock_position", s.dock ? s.dock.position : "bottom", false);
+    setGroupActive("dock_visibility", s.dock ? s.dock.visibility : "always", false);
+
+
+    var auto = s.auto_appearance || {};
+    document.getElementById("toggle-auto").setAttribute("aria-checked", auto.enabled && auto.timer_enabled ? "true" : "false");
+    var li = document.getElementById("auto-light"), di = document.getElementById("auto-dark");
+    if (document.activeElement !== li) li.value = auto.light_at || "07:00";
+    if (document.activeElement !== di) di.value = auto.dark_at || "19:00";
+    var autoMsg = "";
+    if (!auto.systemd_available) autoMsg = "systemd user services are not available here.";
+    else if (auto.enabled && auto.timer_enabled) autoMsg = "On: Light from " + auto.light_at + ", Dark from " + auto.dark_at + ".";
+    else autoMsg = "Off.";
+    document.getElementById("auto-status").textContent = autoMsg;
+
+    document.getElementById("toggle-shortcuts").setAttribute("aria-checked", s.familiar_shortcuts ? "true" : "false");
+
+    var boot = s.boot || {};
+    document.getElementById("boot-state").textContent = !boot.available ? "Splash not found" : (boot.installed ? "Lucent emblem installed" : "Omarchy default emblem");
+    renderGlass(s);
+    renderWallpapers(s);
+  }
+
+  var wpMode = null;          // "static" | "animated"; null until the first state arrives
+  var wpModeChosen = false;   // true once the user picks a mode in this window
+
+  function renderWallpapers(s) {
+    if (!s) return;
+    if (wpMode === null || !wpModeChosen) wpMode = s.wallpaper_kind === "animated" ? "animated" : "static";
+    document.querySelectorAll("#wp-mode button").forEach(function(btn) {
+      var on = btn.dataset.mode === wpMode;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+    });
+    var animated = wpMode === "animated";
+    document.getElementById("wp-theme-label").textContent = s.wallpaper_theme + (animated ? " \u00b7 animated 3440\u00d71440 loops" : " \u00b7 5120\u00d72160 ultrawide");
+    var grid = document.getElementById("wp-grid");
+    grid.innerHTML = "";
+    (s.wallpapers || []).forEach(function(wp) {
+      var card = document.createElement("button");
+      card.type = "button";
+      card.className = "wp-card" + (wp.active ? " active" : "");
+      card.dataset.scene = wp.filename;
+      if (wp.url) {
+        var img = document.createElement("img");
+        img.className = "wp-thumb";
+        img.src = wp.url;          // always the static .jpg, never the .mp4
+        img.alt = wp.label;
+        img.decoding = "async";
+        card.appendChild(img);
+      } else {
+        var ph = document.createElement("span");
+        ph.className = "wp-thumb-empty";
+        card.appendChild(ph);
+      }
+      if (animated && wp.animated) {
+        var live = document.createElement("span");
+        live.className = "wp-live";
+        live.textContent = "LIVE";
+        card.appendChild(live);
+      }
+      var meta = document.createElement("div");
+      meta.className = "wp-meta";
+      var nameSpan = document.createElement("span");
+      nameSpan.textContent = wp.label;
+      var checkSpan = document.createElement("span");
+      checkSpan.className = "wp-check";
+      checkSpan.textContent = wp.active ? (wp.active_kind === "animated" ? "Active \u00b7 Live" : "Active") : "";
+      meta.appendChild(nameSpan);
+      meta.appendChild(checkSpan);
+      card.appendChild(meta);
+      card.addEventListener("click", function() {
+        var target = animated && wp.animated ? wp.animated : (wp.static || wp.animated);
+        sendAction({ action: "set_wallpaper", theme: wp.theme, filename: target });
+      });
+      grid.appendChild(card);
+    });
+  }
+
+  document.querySelectorAll("#wp-mode button").forEach(function(btn) {
+    btn.addEventListener("click", function() {
+      var mode = btn.dataset.mode;
+      if (!currentState || mode === wpMode) return;
+      wpMode = mode;
+      wpModeChosen = true;
+      renderWallpapers(currentState);
+      // If a Lucent wallpaper is active, switch it to its counterpart in the chosen mode.
+      var active = (currentState.wallpapers || []).filter(function(wp) { return wp.active; })[0];
+      if (!active || active.active_kind === mode) return;
+      var target = mode === "animated" ? active.animated : active.static;
+      if (target) sendAction({ action: "set_wallpaper", theme: active.theme, filename: target });
+    });
+  });
+
+  function refreshState() {
+    fetch("/api/state", { headers: { "X-Lucent-Token": TOKEN } })
+      .then(function(res) { if (!res.ok) throw new Error("state"); return res.json(); })
+      .then(renderState)
+      .catch(function() { showToast("Could not read Omarchy state", true); });
+  }
+
+  function sendAction(payload) {
+    return fetch("/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-Lucent-Token": TOKEN },
+      body: JSON.stringify(payload)
+    })
+      .then(function(res) { return res.json(); })
+      .then(function(data) {
+        if (data.state) renderState(data.state);
+        showToast(data.message || (data.ok ? "Updated" : "Command failed"), !data.ok);
+      })
+      .catch(function() { showToast("Connection error", true); });
+  }
+
+  var GROUP_ACTIONS = {
+    glass_preset: "set_glass_preset",
+    theme: "set_theme",
+    icons: "set_icons",
+    layout: "set_layout",
+    transparency: "set_transparency",
+    bar_background: "set_bar_background",
+    dock_background: "set_dock_background",
+    dock_position: "set_dock_position",
+    dock_visibility: "set_dock_visibility"
+  };
+
+  Object.keys(GROUP_ACTIONS).forEach(function(group) {
+    var action = GROUP_ACTIONS[group];
+    document.querySelectorAll('.seg[data-group="' + group + '"] button').forEach(function(btn) {
+      btn.addEventListener("click", function() {
+        if (!btn.disabled) sendAction({ action: action, value: btn.dataset.value });
+      });
+    });
+  });
+
+  document.getElementById("btn-preset").addEventListener("click", function() {
+    var btn = document.getElementById("btn-preset");
+    btn.disabled = true;
+    var variant = (currentState && currentState.theme === "lucent-light") ? "lucent-light" : "lucent-dark";
+    sendAction({ action: "apply_preset", variant: variant }).finally(function() { btn.disabled = false; });
+  });
+
+
+  function autoEnabled() {
+    return document.getElementById("toggle-auto").getAttribute("aria-checked") === "true";
+  }
+  function sendAuto(enabled) {
+    sendAction({
+      action: "set_auto_appearance",
+      enabled: enabled,
+      light_at: document.getElementById("auto-light").value || "07:00",
+      dark_at: document.getElementById("auto-dark").value || "19:00"
+    });
+  }
+  document.getElementById("toggle-auto").addEventListener("click", function() { sendAuto(!autoEnabled()); });
+  ["auto-light", "auto-dark"].forEach(function(id) {
+    document.getElementById(id).addEventListener("change", function() { if (autoEnabled()) sendAuto(true); });
+  });
+  document.getElementById("toggle-shortcuts").addEventListener("click", function() {
+    var on = document.getElementById("toggle-shortcuts").getAttribute("aria-checked") === "true";
+    sendAction({ action: "set_familiar_shortcuts", enabled: !on });
+  });
+
+
+  var GLASS_SLIDERS = {
+    active_opacity: "pct", inactive_opacity: "pct", terminal_opacity: "pct", blur_vibrancy: "pct",
+    blur_size: "int", blur_passes: "int",
+    bar_opacity: "theme", launcher_opacity: "theme", notifications_opacity: "theme", menu_opacity: "theme", lock_opacity: "theme"
+  };
+  var glassDragging = null;
+
+  function glassValText(key, v) {
+    var kind = GLASS_SLIDERS[key];
+    if (v === null || v === undefined) return "Theme";
+    if (kind === "int") return String(v);
+    return Math.round(v * 100) + "%";
+  }
+
+  function renderGlass(s) {
+    var g = s.glass || {};
+    var card = document.getElementById("glass-card");
+    if (!g.available) { card.style.opacity = "0.55"; return; }
+    card.style.opacity = "1";
+    setGroupActive("glass_preset", g.preset, false);
+    document.getElementById("preset-custom").disabled = g.preset !== "custom";
+    Object.keys(GLASS_SLIDERS).forEach(function(key) {
+      var el = document.getElementById("sl-" + key);
+      var row = document.getElementById("row-" + key);
+      var v = g[key];
+      var isTheme = (v === null || v === undefined);
+      row.classList.toggle("is-theme", isTheme);
+      var themeSection = { bar_opacity: "bar", launcher_opacity: "launcher", notifications_opacity: "notifications", menu_opacity: "menu", lock_opacity: "lock" }[key];
+      var themeVal = themeSection && g.theme_alphas ? g.theme_alphas[themeSection] : undefined;
+      if (glassDragging !== key && document.activeElement !== el) {
+        if (isTheme) el.value = themeVal !== undefined ? Math.round(themeVal * 100) : Number(el.max);
+        else el.value = GLASS_SLIDERS[key] === "int" ? v : Math.round(v * 100);
+      }
+      if (glassDragging !== key) {
+        var txt = glassValText(key, v);
+        if (isTheme && themeVal !== undefined) txt = "Theme · " + Math.round(themeVal * 100) + "%";
+        document.getElementById("val-" + key).textContent = txt;
+      }
+      var dis = false;
+      if (key === "terminal_opacity") dis = !g.translucent_terminals;
+      if (key === "blur_size" || key === "blur_passes" || key === "blur_vibrancy") dis = !g.blur_enabled;
+      el.disabled = dis;
+    });
+    var toggles = { "toggle-terminals": g.translucent_terminals, "toggle-blur": g.blur_enabled, "toggle-blur-popups": g.blur_popups,
+      "toggle-bar-blur": g.bar_blur, "toggle-dock-blur": g.dock_blur, "toggle-overlay-blur": g.overlay_blur };
+    Object.keys(toggles).forEach(function(id) {
+      var b = document.getElementById(id);
+      b.setAttribute("aria-checked", toggles[id] ? "true" : "false");
+      b.disabled = (id !== "toggle-blur" && id !== "toggle-terminals" && !g.blur_enabled);
+    });
+    var note = "";
+    if (!g.installed) note = "Applied on first change";
+    else if (!g.glassy_windows && g.preset !== "crisp-opaque") note = "Omarchy window mode is not Glassy";
+    document.getElementById("glass-preset-note").textContent = note;
+    var sum = document.getElementById("glass-summary");
+    if (sum) sum.textContent = "Active " + Math.round(g.active_opacity * 100) + "% \u00b7 Inactive " + Math.round(g.inactive_opacity * 100) + "% \u00b7 " +
+      (g.preset === "macos-focus" ? "macOS Focus" : g.preset === "full-glass" ? "Full Glass" : g.preset === "crisp-opaque" ? "Crisp Opaque" : "Custom");
+  }
+
+  Object.keys(GLASS_SLIDERS).forEach(function(key) {
+    var el = document.getElementById("sl-" + key);
+    el.addEventListener("input", function() {
+      glassDragging = key;
+      document.getElementById("row-" + key).classList.remove("is-theme");
+      document.getElementById("val-" + key).textContent = GLASS_SLIDERS[key] === "int" ? el.value : el.value + "%";
+    });
+    el.addEventListener("change", function() {
+      glassDragging = null;
+      sendAction({ action: "set_glass", key: key, value: Number(el.value), percent: GLASS_SLIDERS[key] !== "int" });
+    });
+    el.addEventListener("dblclick", function() {
+      if (GLASS_SLIDERS[key] === "theme") sendAction({ action: "set_glass", key: key, value: "theme" });
+    });
+  });
+
+  var GLASS_TOGGLES = { "toggle-terminals": "translucent_terminals", "toggle-blur": "blur_enabled", "toggle-blur-popups": "blur_popups",
+    "toggle-bar-blur": "bar_blur", "toggle-dock-blur": "dock_blur", "toggle-overlay-blur": "overlay_blur" };
+  Object.keys(GLASS_TOGGLES).forEach(function(id) {
+    document.getElementById(id).addEventListener("click", function() {
+      var on = document.getElementById(id).getAttribute("aria-checked") === "true";
+      sendAction({ action: "set_glass", key: GLASS_TOGGLES[id], value: !on });
+    });
+  });
+  document.getElementById("btn-glass-reset").addEventListener("click", function() {
+    sendAction({ action: "reset_glass" });
+  });
+
+  document.getElementById("btn-next-wp").addEventListener("click", function() {
+    sendAction({ action: "next_wallpaper" });
+  });
+
+  setInterval(function() {
+    fetch("/api/heartbeat", { method: "POST", headers: { "X-Lucent-Token": TOKEN } }).catch(function() {});
+  }, 4000);
+
+  window.addEventListener("beforeunload", function() {
+    navigator.sendBeacon("/api/close?token=" + encodeURIComponent(TOKEN));
+  });
+
+  refreshState();
+</script>
+</body>
+</html>
+"""
+
+
+def build_html(token: str) -> str:
+    return HTML_TEMPLATE.replace("__LUCENT_TOKEN__", html.escape(token, quote=True))
+
+
+def find_chromium_browser() -> str | None:
+    rc, default_desktop, _ = run_cmd(["omarchy-cmd-default-browser"], timeout=3.0)
+    candidates: list[str] = []
+    chromium_prefixes = ("chromium", "google-chrome", "brave", "microsoft-edge", "opera", "vivaldi", "helium")
+    if rc == 0 and default_desktop and default_desktop.startswith(chromium_prefixes):
+        candidates.append(default_desktop)
+    candidates.extend(["google-chrome.desktop", "chromium.desktop", "brave-browser.desktop"])
+
+    data_dirs = [
+        Path(os.environ.get("XDG_DATA_HOME", str(HOME / ".local/share"))),
+        *[Path(p) for p in os.environ.get("XDG_DATA_DIRS", "/usr/local/share:/usr/share").split(":") if p],
+    ]
+    for desktop_name in candidates:
+        for d in data_dirs:
+            entry = d / "applications" / desktop_name
+            if entry.is_file():
+                for line in entry.read_text(encoding="utf-8", errors="ignore").splitlines():
+                    if line.startswith("Exec="):
+                        exe = line[5:].strip().split()[0].strip('"')
+                        if shutil.which(exe) or Path(exe).is_file():
+                            return exe
+    for bin_name in ("google-chrome-stable", "google-chrome", "chromium", "chromium-browser", "brave", "vivaldi"):
+        found = shutil.which(bin_name)
+        if found:
+            return found
+    return None
+
+
+def make_handler(token: str, icon_bytes: bytes, page_html: bytes, shutdown_event: threading.Event, touch_cb):
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            pass
+
+        def _send_bytes(self, code: int, body: bytes, content_type: str):
+            self.send_response(code)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _send_json(self, code: int, obj: dict):
+            self._send_bytes(code, json.dumps(obj).encode("utf-8"), "application/json; charset=utf-8")
+
+        def _check_token(self, query_params: dict | None = None) -> bool:
+            hdr = self.headers.get("X-Lucent-Token", "")
+            if hdr and secrets.compare_digest(hdr, token):
+                return True
+            if query_params:
+                qtok = query_params.get("token", [""])[0]
+                if qtok and secrets.compare_digest(qtok, token):
+                    return True
+            return False
+
+        def do_GET(self):
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if parsed.path == "/":
+                if not self._check_token(qs):
+                    self._send_bytes(HTTPStatus.FORBIDDEN, b"Forbidden", "text/plain")
+                    return
+                touch_cb()
+                self._send_bytes(HTTPStatus.OK, page_html, "text/html; charset=utf-8")
+                return
+
+            if parsed.path == "/icon.svg":
+                self._send_bytes(HTTPStatus.OK, icon_bytes, "image/svg+xml")
+                return
+
+            if parsed.path == "/api/state":
+                if not self._check_token(qs):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Forbidden"})
+                    return
+                touch_cb()
+                self._send_json(HTTPStatus.OK, collect_state())
+                return
+
+            if parsed.path.startswith("/api/wallpaper/"):
+                parts = parsed.path[len("/api/wallpaper/"):].split("/", 1)
+                if len(parts) != 2:
+                    self._send_bytes(HTTPStatus.NOT_FOUND, b"Not found", "text/plain")
+                    return
+                theme = urllib.parse.unquote(parts[0])
+                filename = urllib.parse.unquote(parts[1])
+                if theme not in ALLOWED_THEMES or not safe_wallpaper_name(filename):
+                    self._send_bytes(HTTPStatus.BAD_REQUEST, b"Invalid path", "text/plain")
+                    return
+                wp_path = resolve_wallpaper(theme, filename)
+                if wp_path is None:
+                    self._send_bytes(HTTPStatus.NOT_FOUND, b"Not found", "text/plain")
+                    return
+                suffix = wp_path.suffix.lower()
+                mime = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".webp": "image/webp", ".mp4": "video/mp4"}.get(suffix)
+                if mime is None:
+                    mime, _ = mimetypes.guess_type(str(wp_path))
+                self._send_bytes(HTTPStatus.OK, wp_path.read_bytes(), mime or "application/octet-stream")
+                return
+
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not found", "text/plain")
+
+        def do_POST(self):
+            parsed = urllib.parse.urlparse(self.path)
+            qs = urllib.parse.parse_qs(parsed.query)
+
+            if parsed.path == "/api/heartbeat":
+                if self._check_token(qs):
+                    touch_cb()
+                    self._send_json(HTTPStatus.OK, {"ok": True})
+                else:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False})
+                return
+
+            if parsed.path == "/api/close":
+                if self._check_token(qs):
+                    self._send_json(HTTPStatus.OK, {"ok": True})
+                    shutdown_event.set()
+                else:
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False})
+                return
+
+            if parsed.path == "/api/action":
+                if not self._check_token(qs):
+                    self._send_json(HTTPStatus.FORBIDDEN, {"ok": False, "message": "Forbidden"})
+                    return
+                touch_cb()
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                raw = self.rfile.read(min(length, 65536))
+                try:
+                    payload = json.loads(raw.decode("utf-8"))
+                except json.JSONDecodeError:
+                    self._send_json(HTTPStatus.BAD_REQUEST, {"ok": False, "message": "Invalid JSON"})
+                    return
+                ok, message, warnings = handle_action(payload)
+                self._send_json(HTTPStatus.OK, {
+                    "ok": ok,
+                    "message": message,
+                    "warnings": warnings,
+                    "state": collect_state(),
+                })
+                return
+
+            self._send_bytes(HTTPStatus.NOT_FOUND, b"Not found", "text/plain")
+
+    return Handler
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Lucent Settings GUI for Omarchy 4.6+")
+    parser.add_argument("--port", type=int, default=0, help="Bind port (default: ephemeral)")
+    parser.add_argument("--token", type=str, default="", help="Session token (default: random)")
+    parser.add_argument("--no-browser", action="store_true", help="Run server only without launching browser")
+    args = parser.parse_args()
+
+    token = args.token or secrets.token_urlsafe(24)
+    icon_bytes = load_icon_svg()
+    page_html = build_html(token).encode("utf-8")
+
+    shutdown_event = threading.Event()
+    last_seen = {"t": time.monotonic(), "connected": False}
+
+    def touch():
+        last_seen["t"] = time.monotonic()
+        last_seen["connected"] = True
+
+    handler_cls = make_handler(token, icon_bytes, page_html, shutdown_event, touch)
+    server = ThreadingHTTPServer(("127.0.0.1", args.port), handler_cls)
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/?token={urllib.parse.quote(token)}"
+
+    def handle_sig(_signum, _frame):
+        shutdown_event.set()
+
+    signal.signal(signal.SIGINT, handle_sig)
+    signal.signal(signal.SIGTERM, handle_sig)
+
+    serve_thread = threading.Thread(target=server.serve_forever, daemon=True)
+    serve_thread.start()
+
+    browser_proc = None
+    if args.no_browser:
+        print(url, flush=True)
+    else:
+        browser = find_chromium_browser()
+        if browser:
+            cmd = [browser, f"--app={url}", "--class=lucent-settings", "--window-size=920,980"]
+            try:
+                browser_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                browser_proc = None
+        if browser_proc is None and shutil.which("xdg-open"):
+            subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        elif browser_proc is None:
+            print(f"Open Lucent Settings in your browser: {url}", flush=True)
+
+    start_time = time.monotonic()
+    while not shutdown_event.is_set():
+        time.sleep(0.4)
+        if not args.no_browser:
+            now = time.monotonic()
+            if last_seen["connected"] and (now - last_seen["t"] > 18.0):
+                break
+            if not last_seen["connected"] and (now - start_time > 90.0):
+                break
+
+    server.shutdown()
+    server.server_close()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
