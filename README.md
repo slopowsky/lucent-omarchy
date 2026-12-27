@@ -26,7 +26,7 @@ Install from the extracted folder or a local clone with `./install.sh`. Do not u
 ./install.sh --icons lucent-glass  # Apply the theme-adaptive glass icon set
 ./install.sh --no-apply            # Copy files only
 ./install.sh --with-boot           # Also install the boot splash & login emblem (asks for sudo)
-./install.sh --install-deps        # Also install optional Arch packages (Inter, JetBrains Mono Nerd Font, sushi)
+./install.sh --install-deps        # Also install optional Arch packages (Inter, IBM Plex Mono Nerd Font (`BlexMono Nerd Font`), sushi)
 ```
 
 ![Lucent Settings](assets/settings-preview.png)
@@ -135,8 +135,8 @@ The generator lives in `icon-src/`. Adding an icon is one catalog line plus a re
 
 ## Typography, Shadows, GTK Polish & Touchpad Feel
 
-- **Typography**: `install.sh` copies `assets/fontconfig/99-lucent-fonts.conf` to `~/.config/fontconfig/conf.d/99-lucent-fonts.conf` and refreshes the font cache. It turns on grayscale antialiasing with slight hinting, prefers **Inter** for sans-serif interface text (falling back to Cantarell, then Noto Sans) and **JetBrains Mono** for monospace. The Omarchy shell draws its text in the monospace family, so it uses JetBrains Mono. A font chosen with `omarchy font set` still wins for monospace. No font files are bundled; Inter comes from the official Arch package `inter-font`.
-- **Optional packages**: `inter-font`, `ttf-jetbrains-mono-nerd` and `sushi` (file preview in the file manager) are only installed from the official Arch repositories with `./install.sh --install-deps`. A plain `./install.sh` just prints the `pacman` command for any that are missing. The Bibata cursor theme is only in the AUR, so it is never passed to `pacman`; if it is not installed, the installer prints `Optional AUR cursor: yay -S bibata-cursor-theme`. It is not selected automatically.
+- **Typography**: `install.sh` copies `assets/fontconfig/99-lucent-fonts.conf` to `~/.config/fontconfig/conf.d/99-lucent-fonts.conf` and refreshes the font cache. It turns on grayscale antialiasing with slight hinting, prefers **Inter** for sans-serif interface text (falling back to Cantarell, then Noto Sans) and **IBM Plex Mono (`BlexMono Nerd Font`)** for monospace. The Omarchy shell draws its text in the monospace family, so it uses IBM Plex Mono (`BlexMono Nerd Font`). A font chosen with `omarchy font set` still wins for monospace. No font files are bundled; Inter comes from the official Arch package `inter-font`.
+- **Optional packages**: `inter-font`, `ttf-ibmplex-mono-nerd` and `sushi` (file preview in the file manager) are only installed from the official Arch repositories with `./install.sh --install-deps`. A plain `./install.sh` just prints the `pacman` command for any that are missing. The Bibata cursor theme is only in the AUR, so it is never passed to `pacman`; if it is not installed, the installer prints `Optional AUR cursor: yay -S bibata-cursor-theme`. It is not selected automatically.
 - **Window shadows**: both themes use a soft, wide drop shadow (`range = 30`, `render_power = 3`, `offset = 0 8`), `rgba(00000055)` in Dark and `rgba(00000028)` in Light, with a lighter shadow on inactive windows.
 - **GTK 3 / GTK 4 polish**: `lucent-apply-gtk` writes original Lucent CSS into a marked block (`/* >>> lucent-gtk-start */` ... `/* <<< lucent-gtk-end */`) in `~/.config/gtk-4.0/gtk.css` and `~/.config/gtk-3.0/gtk.css`. CSS outside the block is kept. A theme-set hook (`~/.config/omarchy/hooks/theme-set.d/lucent-gtk`) switches the block between Dark and Light and removes it when a non-Lucent theme is active.
 - **Touchpad feel** (off by default): `lucent-gestures enable` turns on natural scrolling, sets the touchpad scroll factor to 0.6, and replaces Omarchy's 3-finger workspace jumps with a live horizontal workspace swipe. It adds a marked block to `~/.config/hypr/input.lua`. `lucent-gestures disable` removes only that block.

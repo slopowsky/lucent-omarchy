@@ -155,13 +155,13 @@ optional_pkg_installed() {
   if command -v pacman >/dev/null 2>&1 && pacman -Qq "$pkg" >/dev/null 2>&1; then return 0; fi
   case "$pkg" in
     inter-font) fc_has_family '^Inter$' ;;
-    ttf-jetbrains-mono-nerd) fc_has_family '^JetBrainsMono Nerd Font$' ;;
+    ttf-ibmplex-mono-nerd) fc_has_family '^BlexMono Nerd Font$' ;;
     sushi) command -v sushi >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
 }
 missing_pkgs=()
-for pkg in inter-font ttf-jetbrains-mono-nerd sushi; do
+for pkg in inter-font ttf-ibmplex-mono-nerd sushi; do
   optional_pkg_installed "$pkg" || missing_pkgs+=("$pkg")
 done
 if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
@@ -297,6 +297,13 @@ fi
 if [[ -x $HOOK_DIR/lucent-gtk ]]; then
   "$HOOK_DIR/lucent-gtk" >/dev/null 2>&1 || true
   echo "    [ok] Lucent Folders GTK icon theme follows the active theme"
+fi
+
+# Switch Omarchy shell & terminal monospace font to IBM Plex Mono Nerd Font when installed.
+if command -v omarchy-font-set >/dev/null 2>&1 && fc-list : family 2>/dev/null | grep -Fqi "BlexMono Nerd Font"; then
+  if omarchy-font-set "BlexMono Nerd Font" >/dev/null 2>&1; then
+    echo "    [ok] Shell & terminal font: BlexMono Nerd Font (IBM Plex Mono)"
+  fi
 fi
 
 # GTK polish follows the theme that is active now; the theme-set hook keeps it in sync.
