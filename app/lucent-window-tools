@@ -19,6 +19,9 @@
 #                 record the choice in ~/.local/share/lucent/buttons-right.
 # buttons-status  print "left" or "right".
 #
+# titlebar-style  round the titlebar button hover highlight (a marked block at the
+#                 end of bindings.lua, applied after Omarchy sets square buttons).
+#
 # Usage: lucent-window-tools enable|disable|status|start-daemon|stop-daemon|restart-daemon|buttons-left|buttons-right|buttons-status [--no-reload]
 set -euo pipefail
 
@@ -33,6 +36,8 @@ OPT_OUT="$DATA_HOME/lucent/window-tools.disabled"
 BUTTONS_RIGHT="$DATA_HOME/lucent/buttons-right"
 BUTTONS_BEGIN="-- LUCENT-TITLEBAR-BUTTONS-START"
 BUTTONS_END="-- LUCENT-TITLEBAR-BUTTONS-END"
+STYLE_BEGIN="-- LUCENT-TITLEBAR-STYLE-START"
+STYLE_END="-- LUCENT-TITLEBAR-STYLE-END"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BEGIN="-- BEGIN LUCENT WINDOW TOOLS (managed by lucent-window-tools; removed by uninstall.sh)"
 END="-- END LUCENT WINDOW TOOLS"
@@ -83,6 +88,24 @@ remove_buttons_block() {
   buttons_left_enabled || return 0
   tmp="$(mktemp "${BINDINGS_LUA}.lucent.XXXXXX")"
   awk -v b="$BUTTONS_BEGIN" -v e="$BUTTONS_END" '
+    index($0, b) { skip = 1; next }
+    index($0, e) { skip = 0; next }
+    !skip { print }
+  ' "$BINDINGS_LUA" >"$tmp"
+  cat "$tmp" >"$BINDINGS_LUA"
+  rm -f "$tmp"
+}
+
+
+style_enabled() {
+  [[ -f $BINDINGS_LUA ]] && grep -qF -- "$STYLE_BEGIN" "$BINDINGS_LUA"
+}
+
+remove_style_block() {
+  local tmp
+  style_enabled || return 0
+  tmp="$(mktemp "${BINDINGS_LUA}.lucent.XXXXXX")"
+  awk -v b="$STYLE_BEGIN" -v e="$STYLE_END" '
     index($0, b) { skip = 1; next }
     index($0, e) { skip = 0; next }
     !skip { print }
@@ -148,7 +171,7 @@ RELOAD=1
 for arg in "$@"; do
   case "$arg" in
     enable|disable|status|start-daemon|stop-daemon|restart-daemon) action="$arg" ;;
-    buttons-left|buttons-right|buttons-status) action="$arg" ;;
+    buttons-left|buttons-right|buttons-status|titlebar-style) action="$arg" ;;
     --no-reload) RELOAD=0 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option '$arg'." >&2; usage >&2; exit 1 ;;
@@ -211,6 +234,40 @@ LUA
     ;;
   restart-daemon)
     restart_daemon
+    ;;
+  titlebar-style)
+    mkdir -p "$HYPR_DIR"
+    [[ -e $BINDINGS_LUA ]] || printf '%s\n' "-- Personal keybinding overrides (created by lucent-window-tools)." >"$BINDINGS_LUA"
+    if style_enabled; then
+      remove_style_block
+    fi
+    if [[ -s $BINDINGS_LUA && -n $(tail -c 1 "$BINDINGS_LUA") ]]; then printf '\n' >>"$BINDINGS_LUA"; fi
+    cat >>"$BINDINGS_LUA" <<LUA
+
+$STYLE_BEGIN
+-- Omarchy's titlebar setup (workspace modes, loaded after this file) sets
+-- button_rounding = 0, so the hover highlight behind close, tile, maximize and
+-- minimize is a hard square in the icon color at 18% opacity. The plugin has no
+-- hover-color option. button_rounding = -1 is its circular style, so the same
+-- soft tint becomes a round frosted disc. Applied on "config.reloaded", after
+-- Omarchy finishes loading, with a short timer as a second chance.
+do
+  local function lucent_titlebar_style()
+    if hl and hl.config and hl.plugin and hl.plugin.hyprbars then
+      pcall(hl.config, { plugin = { hyprbars = { button_rounding = -1 } } })
+    end
+  end
+  if hl and hl.on then
+    pcall(hl.on, "config.reloaded", lucent_titlebar_style)
+  end
+  if hl and hl.timer then
+    pcall(hl.timer, lucent_titlebar_style, { timeout = 200, type = "oneshot" })
+  end
+end
+$STYLE_END
+LUA
+    reload
+    echo styled
     ;;
   buttons-status)
     if buttons_left_enabled; then echo left; else echo right; fi

@@ -56,9 +56,9 @@ base-size = 12
 
 [popups]
 background       = "#FBFBFD"
-background-alpha = 0.76
+background-alpha = 0.58
 text             = "#1D1D1F"
-border           = "#00000014"
+border           = "#FFFFFFB8"
 border-alpha     = 1.0
 border-width     = 1
 # Soft floating shadow under bar flyouts (Battery, Wi-Fi, Bluetooth, Audio).

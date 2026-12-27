@@ -88,6 +88,16 @@ if [[ -f $BINDINGS_BUTTONS ]] && grep -qF -- "-- LUCENT-TITLEBAR-BUTTONS-START" 
   cat "$tmp" >"$BINDINGS_BUTTONS"
   rm -f "$tmp"
 fi
+if [[ -f $BINDINGS_BUTTONS ]] && grep -qF -- "-- LUCENT-TITLEBAR-STYLE-START" "$BINDINGS_BUTTONS"; then
+  tmp="$(mktemp "${BINDINGS_BUTTONS}.lucent.XXXXXX")"
+  awk '
+    index($0, "-- LUCENT-TITLEBAR-STYLE-START") { skip = 1; next }
+    index($0, "-- LUCENT-TITLEBAR-STYLE-END") { skip = 0; next }
+    !skip { print }
+  ' "$BINDINGS_BUTTONS" >"$tmp"
+  cat "$tmp" >"$BINDINGS_BUTTONS"
+  rm -f "$tmp"
+fi
 rm -f "$CONFIG_HOME/hypr/lucent-bindings.lua" "${XDG_RUNTIME_DIR:-/tmp}/lucent-edge-snap.pid"   "${XDG_RUNTIME_DIR:-/tmp}/lucent-edge-snap-geom.json" /tmp/lucent-snap-state.json /tmp/lucent-desktop-state.json
 
 # Opt-in touchpad gestures: remove only the marked block in input.lua.

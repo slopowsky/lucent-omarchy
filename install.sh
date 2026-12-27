@@ -226,6 +226,12 @@ elif "$BIN_DEST/lucent-window-tools" buttons-left --no-reload >/dev/null 2>&1; t
 else
   echo "    [skip] Window buttons not moved"
 fi
+# Round titlebar button hover, independent of left/right alignment.
+if "$BIN_DEST/lucent-window-tools" titlebar-style --no-reload >/dev/null 2>&1; then
+  echo "    [ok] Titlebar button hover is a soft circle"
+else
+  echo "    [skip] Titlebar button hover not restyled"
+fi
 
 echo "==> Installing Lucent Settings GUI..."
 install -m 755 "$HERE/app/lucent-settings" "$BIN_DEST/lucent-settings"

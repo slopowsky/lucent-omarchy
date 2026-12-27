@@ -280,6 +280,11 @@ class Tracker:
         self.last_move_ts = 0.0
         self.last_snap_ts = -1e9
         self.settling = False
+        # A resize changes the size (and, from the left or top edge, the position
+        # too). Once a gesture has changed the size it stays a resize until the
+        # window has been still, so a trailing position-only update after the
+        # button is released can never be mistaken for a drag and snapped.
+        self.resizing = False
 
     def reset(self, addr=None, at=None, size=None):
         self.last_addr, self.last_at, self.last_size = addr, at, size
@@ -314,12 +319,28 @@ class Tracker:
             if self.last_addr is not None:
                 log("focus changed to %s" % addr)
             self.reset(addr, at, size)
+            self.resizing = False
             return True
 
         if size != self.last_size:
             if self.dragging:
                 log("resize during drag; cancelled")
+            elif not self.resizing:
+                log("resize started %s -> %s" % (self.last_size, size))
             self.reset(addr, at, size)
+            self.resizing = True
+            self.last_move_ts = now
+            return True
+
+        if self.resizing:
+            if at != self.last_at:
+                # Left/top edge resize moves the origin; still a resize.
+                self.last_at = at
+                self.last_move_ts = now
+                return True
+            if now - self.last_move_ts >= SETTLE_S:
+                self.resizing = False
+                log("resize finished at %s %s" % (at, size))
             return True
 
         if at != self.last_at:

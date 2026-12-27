@@ -5,6 +5,11 @@ local inactive_border_color = "rgba(ffffff16)"
 hl.config({
   general = {
     border_size = 1,
+    -- The hairline border is only 1px, so keep a generous invisible grab band
+    -- around it and show the resize cursor there.
+    resize_on_border = true,
+    extend_border_grab_area = 16,
+    hover_icon_on_border = true,
     gaps_in = 6,
     gaps_out = 12,
     col = {
