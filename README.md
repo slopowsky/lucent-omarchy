@@ -26,10 +26,12 @@ Install from the extracted folder or a local clone with `./install.sh`. Do not u
 ./install.sh --icons lucent-glass  # Apply the theme-adaptive glass icon set
 ./install.sh --no-apply            # Copy files only
 ./install.sh --with-boot           # Also install the boot splash & login emblem (asks for sudo)
-./install.sh --install-deps        # Also install optional Arch packages (Inter, JetBrains Mono Nerd Font, Bibata cursor, sushi)
+./install.sh --install-deps        # Also install optional Arch packages (Inter, JetBrains Mono Nerd Font, sushi)
 ```
 
 ![Lucent Settings](assets/settings-preview.png)
+
+![Lucent Settings — Transparency & Blur](assets/settings-blur-preview.png)
 
 ## Features
 
@@ -48,6 +50,8 @@ Install from the extracted folder or a local clone with `./install.sh`. Do not u
 ![Wallpapers](assets/wallpapers-preview.png)
 
 ![Icons](assets/icons-preview.png)
+
+![Lucent Folders](assets/folders-preview.png)
 
 ## Lucent Settings
 
@@ -124,10 +128,15 @@ python3 scripts/sync-shell-toml.py --theme-dir themes/lucent-dark --fallback she
 
 The generator lives in `icon-src/`. Adding an icon is one catalog line plus a rebuild; see [icon-src/README.md](icon-src/README.md).
 
+## Lucent Folders & Top-Bar Popovers
+
+- **Lucent Folders** (`icons-gtk/lucent-folders/`): an original pure-vector GTK icon theme of frosted sky-blue folders (standard, open, Documents, Downloads, Music, Pictures, Videos, Desktop, Home, Public, Templates, Remote, Saved Search) plus frosted silver-glass Trash icons. It inherits `Adwaita`, so every non-folder icon stays as it is. `install.sh` copies it to `~/.local/share/icons/lucent-folders`. Omarchy 4.6 always selects the Adwaita icon theme and ignores a theme's `icons.theme`, so the Lucent theme-set hook selects Lucent Folders while `lucent-dark` or `lucent-light` is active and returns to Adwaita when you switch away. `themes/*/icons.theme` also names `lucent-folders` for older Omarchy releases that still read it. Omarchy's own Files app draws its folders itself and does not use GTK icon themes. Rebuild the icons with `python3 icon-src/build_lucent_folders.py`.
+- **Top-bar popovers**: the shared `[popups]` surface used by the Battery, Wi-Fi, Bluetooth and Audio flyouts is a little more translucent, with a soft floating shadow and a 1px hairline border. Selected pills (such as the battery power profile), checked toggles and the keyboard cursor use Lucent blue (`#007AFF` in Light, `#0A84FF` in Dark) through `[controls] selected-color`. Slider fills are drawn in the shell's text color by Omarchy and have no separate theme token.
+
 ## Typography, Shadows, GTK Polish & Touchpad Feel
 
 - **Typography**: `install.sh` copies `assets/fontconfig/99-lucent-fonts.conf` to `~/.config/fontconfig/conf.d/99-lucent-fonts.conf` and refreshes the font cache. It turns on grayscale antialiasing with slight hinting, prefers **Inter** for sans-serif interface text (falling back to Cantarell, then Noto Sans) and **JetBrains Mono** for monospace. The Omarchy shell draws its text in the monospace family, so it uses JetBrains Mono. A font chosen with `omarchy font set` still wins for monospace. No font files are bundled; Inter comes from the official Arch package `inter-font`.
-- **Optional packages**: `inter-font`, `ttf-jetbrains-mono-nerd`, `bibata-cursor-theme` and `sushi` (file preview in the file manager) are only installed from the official Arch repositories with `./install.sh --install-deps`. A plain `./install.sh` just prints the `pacman` command for any that are missing. The Bibata cursor is not selected automatically.
+- **Optional packages**: `inter-font`, `ttf-jetbrains-mono-nerd` and `sushi` (file preview in the file manager) are only installed from the official Arch repositories with `./install.sh --install-deps`. A plain `./install.sh` just prints the `pacman` command for any that are missing. The Bibata cursor theme is only in the AUR, so it is never passed to `pacman`; if it is not installed, the installer prints `Optional AUR cursor: yay -S bibata-cursor-theme`. It is not selected automatically.
 - **Window shadows**: both themes use a soft, wide drop shadow (`range = 30`, `render_power = 3`, `offset = 0 8`), `rgba(00000055)` in Dark and `rgba(00000028)` in Light, with a lighter shadow on inactive windows.
 - **GTK 3 / GTK 4 polish**: `lucent-apply-gtk` writes original Lucent CSS into a marked block (`/* >>> lucent-gtk-start */` ... `/* <<< lucent-gtk-end */`) in `~/.config/gtk-4.0/gtk.css` and `~/.config/gtk-3.0/gtk.css`. CSS outside the block is kept. A theme-set hook (`~/.config/omarchy/hooks/theme-set.d/lucent-gtk`) switches the block between Dark and Light and removes it when a non-Lucent theme is active.
 - **Touchpad feel** (off by default): `lucent-gestures enable` turns on natural scrolling, sets the touchpad scroll factor to 0.6, and replaces Omarchy's 3-finger workspace jumps with a live horizontal workspace swipe. It adds a marked block to `~/.config/hypr/input.lua`. `lucent-gestures disable` removes only that block.
@@ -156,7 +165,7 @@ lucent-gestures enable|disable|status [--no-reload]
 | `Super + Ctrl + Space` | Emoji picker |
 
 - **Window Snapping** (`lucent-snap`): places the active window inside its monitor's work area, which is the monitor minus the space reserved by the top bar and the dock. It leaves a 12px gap to the edges and between snapped windows. Tiled windows are floated first. The geometry from before the first snap is saved in `/tmp/lucent-snap-state.json`, so `restore` puts it back. Size and position change together in one `hyprctl --batch` call.
-- **Mouse Edge-Drag**: drag a floating window with `Super + left button` and release near an edge. The left or right edge snaps it to that half, the top edge maximizes it, and a corner (within 80px) snaps it to that quarter. Hyprland sends no event when a drag ends, so the bindings module adds a non-consuming bind on the left button with the `drag` flag. That bind runs `lucent-edge-snap drop` when the button is released after the pointer moved. The drop only snaps a floating, non-fullscreen window of normal size that actually moved during the drag, so selecting text or dragging inside an app never snaps. `lucent-edge-snap daemon` stays connected to Hyprland's event socket and remembers each window's geometry when it opens or gets focus. It uses no CPU while idle and is stopped by PID file (`$XDG_RUNTIME_DIR/lucent-edge-snap.pid`). Both themes also turn on Hyprland's built-in edge snap for floating windows (`general.snap`, 12px gaps).
+- **Mouse Edge-Drag** (`lucent-edge-snap daemon`): drag a floating window to a screen edge, either by its titlebar or with `Super + left button`, and let go. The left or right edge snaps it to that half, the top edge (including the top bar) maximizes it, and a corner (within 84px of the adjacent edge) snaps it to that quarter. A wide window dragged by the middle of its titlebar also snaps when the window itself is pushed past the left, right or top boundary. Hyprland's window-move drags swallow the mouse-release event, so the helper does not rely on a mouse binding. It talks to Hyprland directly over its Unix sockets: while a normal floating window is active it checks that window's position every 100 ms, and otherwise it waits on the event socket and uses no CPU. A drag is a position change with an unchanged size; when the window has stopped moving for 180 ms the drag is over. It only snaps a floating, non-fullscreen window of at least 160×100 that moved at least 24px while the pointer moved too, so resizing, keyboard moves, tiny popups and selecting text never snap. Movement right after a snap is ignored, so a snap never triggers another one. The helper reconnects if Hyprland reloads, and updating in a live session restarts it so the new version runs without logging out. Set `LUCENT_EDGE_SNAP_DEBUG=1` to log to `$XDG_RUNTIME_DIR/lucent-edge-snap.log`. It is stopped by PID file (`$XDG_RUNTIME_DIR/lucent-edge-snap.pid`). Both themes also turn on Hyprland's built-in edge snap for floating windows (`general.snap`, 12px gaps).
 - **Same-App Cycling** (`lucent-cycle-app next|prev`): cycles through mapped windows of the active window's class, on the current workspace when at least two are there and otherwise across all workspaces.
 - **Show Desktop** (`lucent-show-desktop`): moves the visible windows of the active workspace to `special:lucent-desktop` and brings them back on the next trigger, keeping floating positions. A 4-finger spread or pinch does the same when Touchpad Gestures are enabled.
 - **Emoji picker** (`lucent-emoji`): opens Omarchy's emoji panel, or `walker`, `smile`, `rofimoji` or `wofi-emoji` if one of those is installed. `Super + Ctrl + Space` replaces Omarchy's background switcher on that combo only; `Super + Ctrl + W` still opens the background switcher.

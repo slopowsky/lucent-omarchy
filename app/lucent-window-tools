@@ -9,9 +9,10 @@
 # disable       remove only that block and the copied module, and stop the helper.
 # status        print "enabled" or "disabled".
 # start-daemon  start lucent-edge-snap if window tools are enabled and it is not running.
+# restart-daemon  stop lucent-edge-snap and start it again (picks up an updated helper).
 # stop-daemon   stop lucent-edge-snap.
 #
-# Usage: lucent-window-tools enable|disable|status|start-daemon|stop-daemon [--no-reload]
+# Usage: lucent-window-tools enable|disable|status|start-daemon|stop-daemon|restart-daemon [--no-reload]
 set -euo pipefail
 
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -82,7 +83,22 @@ start_daemon() {
   daemon_running && return 0
   # Only meaningful inside a Hyprland session; the helper waits briefly for the socket.
   [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} || -d $RUNTIME/hypr ]] || return 0
-  setsid "$helper" daemon >/dev/null 2>&1 < /dev/null &
+  # Detach fully (own session, no inherited stdio) so install.sh and Lucent Settings never wait on it.
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -c 'import subprocess, sys
+subprocess.Popen([sys.argv[1], "daemon"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True, close_fds=True)' "$helper" >/dev/null 2>&1 || true
+  else
+    setsid "$helper" daemon >/dev/null 2>&1 < /dev/null &
+    disown 2>/dev/null || true
+  fi
+}
+
+restart_daemon() {
+  # In a live session, replace any running helper so an update takes effect without logging out.
+  if [[ -n ${HYPRLAND_INSTANCE_SIGNATURE:-} ]]; then
+    stop_daemon
+  fi
+  start_daemon
 }
 
 stop_daemon() {
@@ -103,7 +119,7 @@ action=""
 RELOAD=1
 for arg in "$@"; do
   case "$arg" in
-    enable|disable|status|start-daemon|stop-daemon) action="$arg" ;;
+    enable|disable|status|start-daemon|stop-daemon|restart-daemon) action="$arg" ;;
     --no-reload) RELOAD=0 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option '$arg'." >&2; usage >&2; exit 1 ;;
@@ -142,7 +158,7 @@ LUA
     fi
     rm -f "$OPT_OUT"
     reload
-    start_daemon
+    restart_daemon
     echo "enabled"
     ;;
   disable)
@@ -163,5 +179,8 @@ LUA
     ;;
   stop-daemon)
     stop_daemon
+    ;;
+  restart-daemon)
+    restart_daemon
     ;;
 esac

@@ -2,10 +2,67 @@
 # Lucent GTK polish: re-apply (or remove) the marked Lucent block in the user's
 # GTK CSS after every Omarchy theme switch. Installed by ./install.sh and
 # removed by ./uninstall.sh. Omarchy calls theme-set hooks with the theme name.
+#
+# Lucent Folders: Omarchy 4.6 gives every theme the Adwaita GTK/Qt icon theme
+# and ignores a theme's icons.theme, so while a Lucent theme is active this
+# hook selects the Lucent Folders icon theme (folder icons only; it inherits
+# Adwaita for everything else). When the user leaves Lucent it hands the icon
+# theme back to Adwaita, but only if Lucent Folders is still the one selected.
 for lucent_gtk in "$HOME/.local/bin/lucent-apply-gtk" "$(command -v lucent-apply-gtk 2>/dev/null)"; do
   if [[ -n $lucent_gtk && -x $lucent_gtk ]]; then
     "$lucent_gtk" auto >/dev/null 2>&1 || true
     break
   fi
 done
+
+theme="${1:-}"
+if [[ -z $theme && -f ${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme.name ]]; then
+  theme="$(tr -d '[:space:]' <"${XDG_STATE_HOME:-$HOME/.local/state}/omarchy/current/theme.name")"
+fi
+folders="${XDG_DATA_HOME:-$HOME/.local/share}/icons/lucent-folders"
+qt_config="${XDG_CONFIG_HOME:-$HOME/.config}/qtengine/config.json"
+
+set_qt_icon_theme() {
+  local want="$1" only_if="${2:-}"
+  [[ -f $qt_config ]] && command -v python3 >/dev/null 2>&1 || return 0
+  python3 - "$qt_config" "$want" "$only_if" <<'PY' >/dev/null 2>&1 || true
+import json, os, sys
+path, want, only_if = sys.argv[1:4]
+real = os.path.realpath(path)
+with open(real, encoding="utf-8") as f:
+    data = json.load(f)
+theme = data.setdefault("theme", {})
+if not isinstance(theme, dict):
+    sys.exit(0)
+current = theme.get("iconTheme")
+if current == want or (only_if and current != only_if):
+    sys.exit(0)
+theme["iconTheme"] = want
+with open(real, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+    f.write("\n")
+PY
+}
+
+gtk_icon_theme() {
+  command -v gsettings >/dev/null 2>&1 || return 0
+  gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null | tr -d "'"
+}
+
+case "$theme" in
+  lucent-dark|lucent-light|lucent_dark|lucent_light)
+    if [[ -f $folders/index.theme ]]; then
+      if command -v gsettings >/dev/null 2>&1 && [[ $(gtk_icon_theme) != "lucent-folders" ]]; then
+        gsettings set org.gnome.desktop.interface icon-theme "lucent-folders" >/dev/null 2>&1 || true
+      fi
+      set_qt_icon_theme "lucent-folders"
+    fi
+    ;;
+  *)
+    if command -v gsettings >/dev/null 2>&1 && [[ $(gtk_icon_theme) == "lucent-folders" ]]; then
+      gsettings set org.gnome.desktop.interface icon-theme "Adwaita" >/dev/null 2>&1 || true
+    fi
+    set_qt_icon_theme "Adwaita" "lucent-folders"
+    ;;
+esac
 exit 0

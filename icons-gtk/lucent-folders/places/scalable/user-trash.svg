@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Lucent Folders. Copyright (c) 2026 Slopowsky. MIT License. -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
+  <defs>
+    <linearGradient id="silver" x1="0" y1="16" x2="0" y2="57" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#F7F9FC"/>
+      <stop offset="0.5" stop-color="#DCE2EA"/>
+      <stop offset="1" stop-color="#B9C3D1"/>
+    </linearGradient>
+    <linearGradient id="silver-lid" x1="0" y1="9" x2="0" y2="17" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D3DAE4"/>
+    </linearGradient>
+    <linearGradient id="silver-sheen" x1="0" y1="17" x2="0" y2="36" gradientUnits="userSpaceOnUse">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity="0.75"/>
+      <stop offset="1" stop-color="#FFFFFF" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="drop" x="-15%" y="-15%" width="130%" height="140%">
+      <feDropShadow dx="0" dy="1.6" stdDeviation="1.5" flood-color="#1B2433" flood-opacity="0.26"/>
+    </filter>
+  </defs>
+  <ellipse cx="32" cy="57.4" rx="17" ry="1.9" fill="#1B2433" fill-opacity="0.14"/>
+  <g filter="url(#drop)">
+    <path d="M15.5 18.5H48.5L46.4 52.2C46.2 54.6 44.6 56 42.2 56H21.8C19.4 56 17.8 54.6 17.6 52.2Z" fill="url(#silver)"/>
+  </g>
+  <path d="M15.5 18.5H48.5L46.4 52.2C46.2 54.6 44.6 56 42.2 56H21.8C19.4 56 17.8 54.6 17.6 52.2Z" fill="none" stroke="#8E9AAB" stroke-opacity="0.55" stroke-width="0.9"/>
+  <path d="M19.6 21.5 21 50" stroke="url(#silver-sheen)" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M25.5 24v26M32 24v26M38.5 24v26" stroke="#7F8B9C" stroke-opacity="0.55" stroke-width="1.7" stroke-linecap="round"/>
+  <path d="M26.1 24v26M32.6 24v26M39.1 24v26" stroke="#FFFFFF" stroke-opacity="0.55" stroke-width="0.7" stroke-linecap="round"/>
+  <g filter="url(#drop)">
+    <path d="M28.00 8.80H36.00A2.00 2.00 0 0 1 38.00 10.80V11.00A2.00 2.00 0 0 1 36.00 13.00H28.00A2.00 2.00 0 0 1 26.00 11.00V10.80A2.00 2.00 0 0 1 28.00 8.80Z " fill="url(#silver-lid)"/>
+    <path d="M14.10 12.60H49.90A2.60 2.60 0 0 1 52.50 15.20V15.20A2.60 2.60 0 0 1 49.90 17.80H14.10A2.60 2.60 0 0 1 11.50 15.20V15.20A2.60 2.60 0 0 1 14.10 12.60Z" fill="url(#silver-lid)"/>
+  </g>
+  <path d="M14.10 12.60H49.90A2.60 2.60 0 0 1 52.50 15.20V15.20A2.60 2.60 0 0 1 49.90 17.80H14.10A2.60 2.60 0 0 1 11.50 15.20V15.20A2.60 2.60 0 0 1 14.10 12.60Z" fill="none" stroke="#8E9AAB" stroke-opacity="0.5" stroke-width="0.8"/>
+  <path d="M15 13.6h34" stroke="#FFFFFF" stroke-opacity="0.85" stroke-width="0.9" stroke-linecap="round"/>
+</svg>

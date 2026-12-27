@@ -16,7 +16,7 @@
 --   Super + Alt + D                  show the desktop / bring the windows back
 --   Super + Ctrl + Space             emoji picker (replaces Omarchy's background
 --                                    switcher on this combo; Super + Ctrl + W still opens it)
---   Left button drag, then release   mouse edge-drag snapping (handled by lucent-edge-snap)
+--   Drag a floating window to a screen edge   mouse edge-drag snapping (handled by lucent-edge-snap)
 
 local home = os.getenv("HOME") or ""
 local bin = home .. "/.local/bin/"
@@ -51,15 +51,9 @@ o.bind("SUPER + ALT + D", "Show desktop", tool("lucent-show-desktop"))
 -- on Super + Ctrl + W. Replace only this combo so the emoji picker opens alone.
 o.rebind("SUPER + CTRL + SPACE", "Emoji picker", tool("lucent-emoji"))
 
--- Mouse edge-drag snapping. The "drag" flag fires when the button is released
--- after the pointer moved; non_consuming lets the click or drag reach the app
--- and Omarchy's Super + left-button window move as usual. lucent-edge-snap only
--- acts when a floating window was actually moved and the pointer ends at an edge.
-hl.bind("mouse:272", hl.dsp.exec_cmd(tool("lucent-edge-snap", "drop")), {
-  drag = true,
-  ignore_mods = true,
-  non_consuming = true,
-})
+-- Mouse edge-drag snapping needs no binding: window-move drags (Super + left-drag
+-- and floating titlebar drags) swallow the mouse release, so lucent-edge-snap watches
+-- the active floating window over Hyprland's sockets and snaps it when a drag ends at an edge.
 
 -- Start the edge-snap helper with the session. It exits right away when it is
 -- already running, and it blocks on Hyprland's event socket while idle.

@@ -2,218 +2,119 @@
 # lucent-edge-snap: mouse edge-drag window snapping for Hyprland (Omarchy 4.6+).
 # Original Lucent code, MIT License, Copyright (c) 2026 Slopowsky.
 #
-#   lucent-edge-snap daemon   stay connected to Hyprland's event socket and wait
-#   lucent-edge-snap drop     called by the Lucent drag-release binding
+#   lucent-edge-snap daemon   watch floating windows and snap them when a drag ends at an edge
 #   lucent-edge-snap stop     stop a running daemon
 #   lucent-edge-snap status   print "running" or "stopped"
+#   lucent-edge-snap drop     kept for older bindings; does nothing (the daemon detects drops itself)
 #
 # How it works
 # ------------
-# Hyprland's event socket (.socket2.sock) has no "drag started" or "drag ended"
-# event, and moving a floating window does not emit an event either. So the
-# Lucent bindings module adds one non-consuming bind on the left mouse button
-# with the "drag" flag, which fires when the button is released after the
-# pointer moved. That bind runs "lucent-edge-snap drop".
+# Hyprland's window-move drags (Super + left-drag, and titlebar drags of floating
+# windows) swallow the mouse-release event, so no keybind can reliably see the
+# end of a drag. Instead the daemon watches the geometry of the active window
+# directly through Hyprland's command socket (.socket.sock), using plain Unix
+# sockets and no subprocesses.
 #
-# A drop only snaps when the active window is floating (never tiled or
-# fullscreen), is a normal top-level window (not a tiny popup, menu or dialog),
-# actually changed its position during the drag (so selecting text or dragging
-# inside an app never snaps), and the pointer was released inside an edge zone
-# of the monitor under the pointer:
+#   * While the active window is not a normal floating window, the daemon blocks
+#     on Hyprland's event socket (.socket2.sock) and uses no CPU.
+#   * While a normal floating window is active, it checks that window's position
+#     and size every 100 ms.
+#   * A drag is a series of position changes with an unchanged size. When the
+#     position has not changed for 180 ms, the drag is over (the button was
+#     released, or the drag stopped). If the window moved at least 24 px, the
+#     daemon looks at the pointer and the window edges:
 #
-#   top-left / top-right corner (within 80px of both edges)  -> quarter
-#   bottom-left / bottom-right corner                       -> quarter
-#   left edge / right edge (within 16px)                    -> half
-#   top edge (outside the corners)                          -> maximize
+#       pointer at the top-left / top-right corner        -> quarter
+#       pointer at the bottom-left / bottom-right corner  -> quarter
+#       pointer at the left / right edge                  -> half
+#       pointer at the top edge (including the top bar)   -> maximize
+#       window pushed past the left / right / top boundary -> same, for wide
+#         windows dragged by the middle of their titlebar
 #
-# Between drops the daemon blocks on the socket and uses no CPU. It records
-# each window's geometry when it opens or gains focus, which gives "drop" the
-# geometry from before the drag.
+#     and runs "lucent-snap <zone>". Movement caused by that snap is ignored, so
+#     a snap never triggers another snap.
+#
+# Set LUCENT_EDGE_SNAP_DEBUG=1 to log to $XDG_RUNTIME_DIR/lucent-edge-snap.log.
 
 import json
+import math
 import os
-import re
+import select
 import shutil
 import signal
 import socket
 import subprocess
 import sys
-import tempfile
 import time
 
-EDGE_PX = 16
-CORNER_PX = 80
+EDGE_PX = 24            # pointer distance from a work-area edge that counts as "at the edge"
+CORNER_PX = 84          # distance from the adjacent edge that turns an edge into a corner
+PAST_SIDE_PX = 24       # window pushed this far past the left/right monitor boundary
+PAST_TOP_PX = 2         # window top this close to (or above) the top of the work area
 MIN_WIDTH = 160
 MIN_HEIGHT = 100
-ADDRESS_RE = re.compile(r"^0x[0-9a-fA-F]+$")
+MIN_DISPLACEMENT = 24   # total window movement needed before a drag can snap
+MIN_CURSOR_TRAVEL = 8   # pointer movement needed (filters keyboard-driven moves)
+SETTLE_S = 0.18         # no movement for this long means the drag ended
+POLL_S = 0.10           # geometry check interval while a floating window is active
+IDLE_S = 5.0            # event wait timeout while no floating window is active
+SNAP_COOLDOWN_S = 0.45  # ignore movement this soon after our own snap
+QUERY_TIMEOUT_S = 1.0
 
 RUNTIME = os.environ.get("XDG_RUNTIME_DIR") or "/tmp"
 PID_PATH = os.path.join(RUNTIME, "lucent-edge-snap.pid")
-GEOM_PATH = os.path.join(RUNTIME, "lucent-edge-snap-geom.json")
+LOG_PATH = os.path.join(RUNTIME, "lucent-edge-snap.log")
+DEBUG = os.environ.get("LUCENT_EDGE_SNAP_DEBUG", "") not in ("", "0")
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 
-def hyprctl(*args, timeout=4.0):
-    exe = shutil.which("hyprctl")
-    if not exe:
-        return None
+def log(message):
+    if not DEBUG:
+        return
     try:
-        proc = subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    return proc.stdout
-
-
-def hyprctl_json(*args):
-    out = hyprctl(*args, "-j")
-    if out is None:
-        return None
-    try:
-        return json.loads(out)
-    except ValueError:
-        return None
-
-
-def read_json(path):
-    try:
-        with open(path, "r", encoding="utf-8") as fh:
-            data = json.load(fh)
-        return data if isinstance(data, dict) else {}
-    except (OSError, ValueError):
-        return {}
-
-
-def write_json(path, data):
-    directory = os.path.dirname(path) or "."
-    try:
-        fd, tmp = tempfile.mkstemp(prefix=".lucent-edge-", dir=directory)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
-            json.dump(data, fh)
-        os.replace(tmp, path)
+        with open(LOG_PATH, "a", encoding="utf-8") as fh:
+            fh.write("%s [%d] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), os.getpid(), message))
     except OSError:
         pass
 
 
-def geometry(win):
-    at = win.get("at") or [0, 0]
-    size = win.get("size") or [0, 0]
-    return [int(at[0]), int(at[1]), int(size[0]), int(size[1])]
+# ---------------------------------------------------------------- Hyprland IPC
 
-
-def norm(address):
-    address = str(address or "").strip().lower()
-    if address and not address.startswith("0x"):
-        address = "0x" + address
-    return address
-
-
-def snapshot_all():
-    clients = hyprctl_json("clients")
-    geom = {}
-    if isinstance(clients, list):
-        for client in clients:
-            addr = norm(client.get("address"))
-            if ADDRESS_RE.match(addr):
-                geom[addr] = geometry(client)
-    write_json(GEOM_PATH, geom)
-    return geom
-
-
-def record(address, clients=None):
-    address = norm(address)
-    if not ADDRESS_RE.match(address):
-        return
-    if clients is None:
-        clients = hyprctl_json("clients")
-    if not isinstance(clients, list):
-        return
-    geom = read_json(GEOM_PATH)
-    alive = set()
-    for client in clients:
-        addr = norm(client.get("address"))
-        alive.add(addr)
-        if addr == address:
-            geom[addr] = geometry(client)
-    for key in list(geom):
-        if key not in alive:
-            geom.pop(key, None)
-    write_json(GEOM_PATH, geom)
-
-
-def monitor_workarea(mon):
-    scale = float(mon.get("scale") or 1.0) or 1.0
-    width = float(mon.get("width", 0)) / scale
-    height = float(mon.get("height", 0)) / scale
-    if int(mon.get("transform", 0) or 0) % 2 == 1:
-        width, height = height, width
-    reserved = list(mon.get("reserved") or [0, 0, 0, 0])
-    while len(reserved) < 4:
-        reserved.append(0)
-    left, top, right, bottom = (float(v or 0) for v in reserved[:4])
-    x = float(mon.get("x", 0)) + left
-    y = float(mon.get("y", 0)) + top
-    return (x, y, max(1.0, width - left - right), max(1.0, height - top - bottom))
-
-
-def monitor_at_point(monitors, px, py, fallback_id=None):
-    for mon in monitors:
-        scale = float(mon.get("scale") or 1.0) or 1.0
-        width = float(mon.get("width", 0)) / scale
-        height = float(mon.get("height", 0)) / scale
-        if int(mon.get("transform", 0) or 0) % 2 == 1:
-            width, height = height, width
-        mx, my = float(mon.get("x", 0)), float(mon.get("y", 0))
-        if mx <= px < mx + width and my <= py < my + height:
-            return mon
-    for mon in monitors:
-        if fallback_id is not None and mon.get("id") == fallback_id:
-            return mon
-    for mon in monitors:
-        if mon.get("focused"):
-            return mon
-    return monitors[0] if monitors else None
-
-
-def edge_zone(px, py, area):
-    """Snap command for a pointer position, or None outside the edge zones."""
-    ax, ay, aw, ah = area
-    left = px - ax
-    right = (ax + aw) - px
-    top = py - ay
-    bottom = (ay + ah) - py
-    # Pointers pushed against an edge can sit a pixel or two outside the area.
-    if left < -4 or right < -4 or top < -4 or bottom < -4:
+def instance_dir():
+    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
+    if not sig:
         return None
-    near_left = left <= EDGE_PX
-    near_right = right <= EDGE_PX
-    near_top = top <= EDGE_PX
-    near_bottom = bottom <= EDGE_PX
-    if near_top and left <= CORNER_PX:
-        return "top-left"
-    if near_top and right <= CORNER_PX:
-        return "top-right"
-    if near_left and top <= CORNER_PX:
-        return "top-left"
-    if near_right and top <= CORNER_PX:
-        return "top-right"
-    if near_bottom and left <= CORNER_PX:
-        return "bottom-left"
-    if near_bottom and right <= CORNER_PX:
-        return "bottom-right"
-    if near_left and bottom <= CORNER_PX:
-        return "bottom-left"
-    if near_right and bottom <= CORNER_PX:
-        return "bottom-right"
-    if near_left:
-        return "left"
-    if near_right:
-        return "right"
-    if near_top:
-        return "maximize"
-    return None
+    return os.path.join(RUNTIME, "hypr", sig)
 
+
+def hypr_query(cmd):
+    """Send a command to Hyprland's command socket and parse the JSON reply."""
+    base = instance_dir()
+    if base is None:
+        return None
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    try:
+        sock.settimeout(QUERY_TIMEOUT_S)
+        sock.connect(os.path.join(base, ".socket.sock"))
+        sock.sendall(cmd.encode("utf-8"))
+        sock.shutdown(socket.SHUT_WR)
+        chunks = []
+        while True:
+            chunk = sock.recv(65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+    except OSError:
+        return None
+    finally:
+        sock.close()
+    try:
+        return json.loads(b"".join(chunks).decode("utf-8", "replace"))
+    except ValueError:
+        return None
+
+
+# ------------------------------------------------------------------- geometry
 
 def is_fullscreen(win):
     value = win.get("fullscreen", 0)
@@ -225,6 +126,125 @@ def is_fullscreen(win):
         return False
 
 
+def window_state(win):
+    """Return (address, at, size, eligible) for an activewindow reply."""
+    if not isinstance(win, dict) or not win.get("address"):
+        return None
+    try:
+        at = win.get("at") or [0, 0]
+        size = win.get("size") or [0, 0]
+        at = (int(at[0]), int(at[1]))
+        size = (int(size[0]), int(size[1]))
+    except (TypeError, ValueError, IndexError):
+        return None
+    eligible = (
+        bool(win.get("floating", False))
+        and not is_fullscreen(win)
+        and win.get("mapped", True) is not False
+        and size[0] >= MIN_WIDTH
+        and size[1] >= MIN_HEIGHT
+    )
+    return str(win.get("address")).lower(), at, size, eligible, win.get("monitor")
+
+
+def monitor_geometry(mon):
+    """Return (mon_x, mon_y, mon_w, mon_h, work_left, work_top, work_right, work_bottom)."""
+    scale = float(mon.get("scale") or 1.0) or 1.0
+    width = float(mon.get("width", 0)) / scale
+    height = float(mon.get("height", 0)) / scale
+    if int(mon.get("transform", 0) or 0) % 2 == 1:
+        width, height = height, width
+    reserved = list(mon.get("reserved") or [0, 0, 0, 0])
+    while len(reserved) < 4:
+        reserved.append(0)
+    left, top, right, bottom = (float(v or 0) for v in reserved[:4])
+    mx, my = float(mon.get("x", 0)), float(mon.get("y", 0))
+    return (mx, my, width, height,
+            mx + left, my + top, mx + width - right, my + height - bottom)
+
+
+def monitor_under_cursor(monitors, cx, cy, fallback_id=None):
+    usable = [m for m in monitors if isinstance(m, dict) and not m.get("disabled")]
+    for mon in usable:
+        mx, my, mw, mh = monitor_geometry(mon)[:4]
+        if mx <= cx < mx + mw and my <= cy < my + mh:
+            return mon
+    # Pointer pushed past the outer edge can land a pixel outside every monitor.
+    best, best_dist = None, None
+    for mon in usable:
+        mx, my, mw, mh = monitor_geometry(mon)[:4]
+        dx = max(mx - cx, 0.0, cx - (mx + mw))
+        dy = max(my - cy, 0.0, cy - (my + mh))
+        dist = math.hypot(dx, dy)
+        if dist <= 4 and (best_dist is None or dist < best_dist):
+            best, best_dist = mon, dist
+    if best is not None:
+        return best
+    for mon in usable:
+        if fallback_id is not None and mon.get("id") == fallback_id:
+            return mon
+    for mon in usable:
+        if mon.get("focused"):
+            return mon
+    return usable[0] if usable else None
+
+
+def cursor_zone(cx, cy, geo):
+    """Zone for the pointer position. Edges reach out to the monitor boundary,
+    so a pointer inside the top bar or dock still counts as at that edge."""
+    _mx, _my, _mw, _mh, wl, wt, wr, wb = geo
+    at_left = cx <= wl + EDGE_PX
+    at_right = cx >= wr - EDGE_PX
+    at_top = cy <= wt + EDGE_PX
+    at_bottom = cy >= wb - EDGE_PX
+    near_left = cx <= wl + CORNER_PX
+    near_right = cx >= wr - CORNER_PX
+    near_top = cy <= wt + CORNER_PX
+    near_bottom = cy >= wb - CORNER_PX
+    if (at_top and near_left) or (at_left and near_top):
+        return "top-left"
+    if (at_top and near_right) or (at_right and near_top):
+        return "top-right"
+    if (at_bottom and near_left) or (at_left and near_bottom):
+        return "bottom-left"
+    if (at_bottom and near_right) or (at_right and near_bottom):
+        return "bottom-right"
+    if at_left:
+        return "left"
+    if at_right:
+        return "right"
+    if at_top:
+        return "maximize"
+    return None
+
+
+def window_zone(at, size, geo):
+    """Zone when the window itself was pushed past the monitor boundary, for a
+    wide window dragged by the middle of its titlebar. A window parked at the
+    normal 12 px gap is not past anything, so it is left alone."""
+    _mx, _my, _mw, _mh, wl, wt, wr, wb = geo
+    past_left = at[0] < wl - PAST_SIDE_PX
+    past_right = at[0] + size[0] > wr + PAST_SIDE_PX
+    past_top = at[1] <= wt + PAST_TOP_PX
+    if not (past_left or past_right or past_top):
+        return None
+    near_top = past_top or at[1] <= wt + CORNER_PX
+    near_bottom = at[1] + size[1] >= wb - CORNER_PX
+    if past_left and near_top:
+        return "top-left"
+    if past_right and near_top:
+        return "top-right"
+    if past_left and near_bottom:
+        return "bottom-left"
+    if past_right and near_bottom:
+        return "bottom-right"
+    if past_left:
+        return "left"
+    if past_right:
+        return "right"
+    return "maximize"
+
+
 def snap_binary():
     for cand in (os.path.join(HERE, "lucent-snap"), os.path.expanduser("~/.local/bin/lucent-snap")):
         if os.path.isfile(cand) and os.access(cand, os.X_OK):
@@ -232,68 +252,146 @@ def snap_binary():
     return shutil.which("lucent-snap")
 
 
-def drop():
-    win = hyprctl_json("activewindow")
-    if not isinstance(win, dict) or not win.get("address"):
-        return 0
-    address = norm(win.get("address"))
-    if not ADDRESS_RE.match(address):
-        return 0
-    current = geometry(win)
-    geom = read_json(GEOM_PATH)
-    before = geom.get(address)
-
-    def remember():
-        geom[address] = current
-        write_json(GEOM_PATH, geom)
-
-    if not win.get("floating", False) or is_fullscreen(win):
-        remember()
-        return 0
-    if win.get("mapped") is False:
-        return 0
-    if current[2] < MIN_WIDTH or current[3] < MIN_HEIGHT:
-        remember()
-        return 0
-    if not isinstance(before, list) or len(before) != 4:
-        # No geometry from before this drag: remember this one and do nothing.
-        remember()
-        return 0
-    moved = abs(before[0] - current[0]) > 1 or abs(before[1] - current[1]) > 1
-    resized = abs(before[2] - current[2]) > 1 or abs(before[3] - current[3]) > 1
-    if not moved or resized:
-        remember()
-        return 0
-
-    cursor = hyprctl_json("cursorpos")
-    monitors = hyprctl_json("monitors")
-    if not isinstance(cursor, dict) or not isinstance(monitors, list) or not monitors:
-        remember()
-        return 0
-    px, py = float(cursor.get("x", 0)), float(cursor.get("y", 0))
-    mon = monitor_at_point(monitors, px, py, win.get("monitor"))
-    if not mon:
-        remember()
-        return 0
-    command = edge_zone(px, py, monitor_workarea(mon))
-    if not command:
-        remember()
-        return 0
-
+def run_snap(zone):
     snap = snap_binary()
-    if snap:
-        try:
-            subprocess.run([snap, command], capture_output=True, timeout=6.0)
-        except (OSError, subprocess.TimeoutExpired):
-            pass
-    refreshed = hyprctl_json("activewindow")
-    if isinstance(refreshed, dict) and norm(refreshed.get("address")) == address:
-        geom[address] = geometry(refreshed)
-    else:
-        geom[address] = current
-    write_json(GEOM_PATH, geom)
-    return 0
+    if not snap:
+        log("lucent-snap not found")
+        return False
+    try:
+        subprocess.run([snap, zone], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                       stderr=subprocess.DEVNULL, timeout=6.0)
+        return True
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        log("lucent-snap failed: %s" % exc)
+        return False
 
+
+# -------------------------------------------------------------- state machine
+
+class Tracker:
+    def __init__(self):
+        self.last_addr = None
+        self.last_at = None
+        self.last_size = None
+        self.drag_start_at = None
+        self.cursor_start = None
+        self.cursor_before = None
+        self.dragging = False
+        self.last_move_ts = 0.0
+        self.last_snap_ts = -1e9
+        self.settling = False
+
+    def reset(self, addr=None, at=None, size=None):
+        self.last_addr, self.last_at, self.last_size = addr, at, size
+        self.dragging = False
+        self.drag_start_at = None
+        self.cursor_start = None
+
+    def step(self, now):
+        """Poll once. Returns True while a normal floating window is active."""
+        state = window_state(hypr_query("j/activewindow"))
+        if state is None or not state[3]:
+            if self.last_addr is not None or self.dragging:
+                log("no eligible floating window; idle")
+            self.reset()
+            self.settling = False
+            return False
+        addr, at, size, _eligible, monitor_id = state
+
+        if self.settling:
+            # After our own snap: wait out the cooldown and until the window
+            # (and its animation) has stopped moving, then take a fresh baseline.
+            moved = at != self.last_at or size != self.last_size or addr != self.last_addr
+            self.last_addr, self.last_at, self.last_size = addr, at, size
+            if moved:
+                self.last_move_ts = now
+            if now - self.last_snap_ts >= SNAP_COOLDOWN_S and now - self.last_move_ts >= SETTLE_S:
+                self.settling = False
+                log("settled after snap at %s %s" % (at, size))
+            return True
+
+        if addr != self.last_addr:
+            if self.last_addr is not None:
+                log("focus changed to %s" % addr)
+            self.reset(addr, at, size)
+            return True
+
+        if size != self.last_size:
+            if self.dragging:
+                log("resize during drag; cancelled")
+            self.reset(addr, at, size)
+            return True
+
+        if at != self.last_at:
+            if not self.dragging:
+                self.dragging = True
+                self.drag_start_at = self.last_at
+                self.cursor_start = self.cursor_before
+                log("drag started %s -> %s" % (self.last_at, at))
+            self.last_move_ts = now
+            self.last_at = at
+            return True
+
+        if self.dragging and now - self.last_move_ts >= SETTLE_S:
+            self.finish_drag(now, addr, at, size, monitor_id)
+        elif not self.dragging:
+            # Remember where the pointer rests, so a drag can be told apart
+            # from a move that did not involve the mouse.
+            self.cursor_before = read_cursor()
+        return True
+
+    def finish_drag(self, now, addr, at, size, monitor_id):
+        start = self.drag_start_at or at
+        displacement = math.hypot(at[0] - start[0], at[1] - start[1])
+        cursor_start = self.cursor_start
+        self.dragging = False
+        if displacement < MIN_DISPLACEMENT:
+            log("drag too small (%.1f px); ignored" % displacement)
+            return
+        cursor = read_cursor()
+        if cursor is not None and cursor_start is not None:
+            travel = math.hypot(cursor[0] - cursor_start[0], cursor[1] - cursor_start[1])
+            if travel < MIN_CURSOR_TRAVEL:
+                log("pointer did not move (%.1f px); not a mouse drag" % travel)
+                return
+        if cursor is None:
+            return
+        monitors = hypr_query("j/monitors")
+        if not isinstance(monitors, list) or not monitors:
+            return
+        cx, cy = cursor
+        mon = monitor_under_cursor(monitors, cx, cy, monitor_id)
+        if mon is None:
+            return
+        geo = monitor_geometry(mon)
+        zone = cursor_zone(cx, cy, geo) or window_zone(at, size, geo)
+        log("drag ended: moved %.1f px, pointer (%s, %s), window %s %s -> %s" % (displacement, cx, cy, at, size, zone))
+        if not zone:
+            return
+        # Confirm the same window is still the active one before snapping.
+        current = window_state(hypr_query("j/activewindow"))
+        if current is None or current[0] != addr or not current[3]:
+            return
+        run_snap(zone)
+        self.last_snap_ts = time.monotonic()
+        self.settling = True
+        self.last_move_ts = self.last_snap_ts
+        refreshed = window_state(hypr_query("j/activewindow"))
+        if refreshed is not None:
+            self.last_addr, self.last_at, self.last_size = refreshed[0], refreshed[1], refreshed[2]
+
+
+def read_cursor():
+    cursor = hypr_query("j/cursorpos")
+    if not isinstance(cursor, dict):
+        return None
+    try:
+        return (float(cursor.get("x", 0)), float(cursor.get("y", 0)))
+    except (TypeError, ValueError):
+        return None
+
+
+# ---------------------------------------------------------------- pid / daemon
 
 def read_pid():
     try:
@@ -308,7 +406,7 @@ def read_pid():
     except OSError:
         return None
     try:
-        with open(f"/proc/{pid}/cmdline", "rb") as fh:
+        with open("/proc/%d/cmdline" % pid, "rb") as fh:
             cmd = fh.read().replace(b"\0", b" ").decode("utf-8", "ignore")
     except OSError:
         return None
@@ -317,79 +415,76 @@ def read_pid():
     return pid
 
 
-def event_socket_path():
-    sig = os.environ.get("HYPRLAND_INSTANCE_SIGNATURE")
-    base = os.path.join(RUNTIME, "hypr")
-    if sig:
-        path = os.path.join(base, sig, ".socket2.sock")
-        if os.path.exists(path):
-            return path
-    # Fall back to the most recent instance socket.
+class SessionEnded(Exception):
+    pass
+
+
+def connect_events():
+    """Connect to .socket2.sock. Returns the socket, or None to retry later.
+    Raises SessionEnded when the Hyprland instance is gone."""
+    base = instance_dir()
+    if base is None:
+        raise SessionEnded()
+    sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
-        entries = [os.path.join(base, d, ".socket2.sock") for d in os.listdir(base)]
+        sock.connect(os.path.join(base, ".socket2.sock"))
+        sock.setblocking(False)
+        return sock
     except OSError:
+        sock.close()
         return None
-    entries = [p for p in entries if os.path.exists(p)]
-    if not entries:
-        return None
-    return max(entries, key=os.path.getmtime)
 
 
 def daemon():
     existing = read_pid()
     if existing and existing != os.getpid():
         return 0
-    with open(PID_PATH, "w", encoding="utf-8") as fh:
-        fh.write(str(os.getpid()))
-
-    stopping = {"flag": False}
+    try:
+        with open(PID_PATH, "w", encoding="utf-8") as fh:
+            fh.write(str(os.getpid()))
+    except OSError:
+        return 1
 
     def stop(_signum, _frame):
-        stopping["flag"] = True
         raise SystemExit(0)
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
 
+    tracker = Tracker()
+    log("daemon started")
     try:
-        deadline = time.monotonic() + 30
-        path = event_socket_path()
-        while path is None and time.monotonic() < deadline:
-            time.sleep(1.0)
-            path = event_socket_path()
-        if path is None:
-            return 1
-        snapshot_all()
-        while not stopping["flag"]:
-            sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        if instance_dir() is None:
+            log("HYPRLAND_INSTANCE_SIGNATURE not set; exiting")
+            return 0
+        missing_since = None
+        while True:
             try:
-                sock.connect(path)
-            except OSError:
-                sock.close()
-                time.sleep(2.0)
-                if not os.path.exists(path):
-                    newer = event_socket_path()
-                    if newer is None:
-                        return 0
-                    path = newer
-                continue
-            buf = b""
-            try:
-                while True:
-                    chunk = sock.recv(4096)
-                    if not chunk:
-                        break
-                    buf += chunk
-                    while b"\n" in buf:
-                        line, buf = buf.split(b"\n", 1)
-                        handle_event(line.decode("utf-8", "ignore"))
-            except OSError:
-                pass
-            finally:
-                sock.close()
-            # Compositor went away or closed the stream.
-            if not os.path.exists(path):
+                sock2 = connect_events()
+            except SessionEnded:
+                log("session ended; exiting")
                 return 0
+            if sock2 is None:
+                base = instance_dir()
+                if base is None:
+                    return 0
+                if not os.path.isdir(base):
+                    missing_since = missing_since or time.monotonic()
+                    if time.monotonic() - missing_since > 15.0:
+                        log("Hyprland instance directory gone; exiting")
+                        return 0
+                time.sleep(1.0)
+                continue
+            missing_since = None
+            log("connected to event socket")
+            tracker.reset()
+            tracker.settling = False
+            try:
+                if not event_loop(sock2, tracker):
+                    return 0
+            finally:
+                sock2.close()
+            # Disconnected: Hyprland reload or exit. Retry after a second.
             time.sleep(1.0)
     finally:
         try:
@@ -397,26 +492,44 @@ def daemon():
                 os.unlink(PID_PATH)
         except OSError:
             pass
-    return 0
+        log("daemon stopped")
 
 
-def handle_event(line):
-    if ">>" not in line:
-        return
-    name, data = line.split(">>", 1)
-    if name == "activewindowv2":
-        if data.strip():
-            record(data.strip())
-    elif name == "openwindow":
-        record(data.split(",", 1)[0])
-    elif name == "closewindow":
-        addr = norm(data.strip())
-        geom = read_json(GEOM_PATH)
-        if addr in geom:
-            geom.pop(addr, None)
-            write_json(GEOM_PATH, geom)
-    elif name == "configreloaded":
-        pass
+def drain_events(sock2):
+    """Read pending events. Returns False when the compositor closed the socket."""
+    while True:
+        try:
+            chunk = sock2.recv(65536)
+        except BlockingIOError:
+            return True
+        except OSError:
+            return False
+        if not chunk:
+            return False
+
+
+def event_loop(sock2, tracker):
+    """Returns False to exit the daemon, True to reconnect."""
+    polling = tracker.step(time.monotonic())
+    while True:
+        timeout = POLL_S if polling else IDLE_S
+        try:
+            readable, _, _ = select.select([sock2], [], [], timeout)
+        except InterruptedError:
+            continue
+        except (OSError, ValueError):
+            return True
+        if readable and not drain_events(sock2):
+            log("event socket closed")
+            base = instance_dir()
+            if base is None or not os.path.isdir(base):
+                # Give a reload a moment to recreate the instance directory.
+                time.sleep(1.0)
+                base = instance_dir()
+                if base is None:
+                    return False
+            return True
+        polling = tracker.step(time.monotonic())
 
 
 def stop_daemon():
@@ -426,14 +539,20 @@ def stop_daemon():
             os.kill(pid, signal.SIGTERM)
         except OSError:
             pass
-        for _ in range(20):
+        for _ in range(40):
             try:
                 os.kill(pid, 0)
             except OSError:
                 break
             time.sleep(0.05)
+        else:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
     try:
-        os.unlink(PID_PATH)
+        if read_pid() is None:
+            os.unlink(PID_PATH)
     except OSError:
         pass
     return 0
@@ -444,13 +563,13 @@ def main(argv):
     if cmd == "daemon":
         return daemon()
     if cmd == "drop":
-        return drop()
+        return 0
     if cmd == "stop":
         return stop_daemon()
     if cmd == "status":
         print("running" if read_pid() else "stopped")
         return 0
-    print("Usage: lucent-edge-snap daemon|drop|stop|status", file=sys.stderr)
+    print("Usage: lucent-edge-snap daemon|stop|status", file=sys.stderr)
     return 1
 
 

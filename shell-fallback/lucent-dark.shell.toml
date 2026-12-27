@@ -35,11 +35,11 @@ focus-border       = "#0091FF"
 focus-border-width = 2
 focus-border-alpha = 0.8
 
-selected-color        = "#F5F5F7"
-selected-fill-alpha   = 0.16
-selected-border       = "#F5F5F7"
-selected-border-width = 0
-selected-border-alpha = 1.0
+selected-color        = "#0A84FF"
+selected-fill-alpha   = 0.22
+selected-border       = "#0A84FF"
+selected-border-width = 1
+selected-border-alpha = 0.45
 
 pressed-fill-alpha   = 0.22
 selection-fill-alpha = 0.35
@@ -56,11 +56,18 @@ base-size = 12
 
 [popups]
 background       = "#242426"
-background-alpha = 0.8
+background-alpha = 0.74
 text             = "#F5F5F7"
-border           = "#FFFFFF2E"
+border           = "#FFFFFF3D"
 border-alpha     = 1.0
 border-width     = 1
+# Soft floating shadow under bar flyouts (Battery, Wi-Fi, Bluetooth, Audio).
+shadow-color     = "#000000"
+shadow-alpha     = 0.36
+shadow-blur      = 28
+shadow-spread    = 0
+shadow-offset-x  = 0
+shadow-offset-y  = 8
 
 [tooltip]
 background       = "#242426"

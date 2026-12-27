@@ -93,6 +93,19 @@ for icon_set in lucent lucent-glass; do
   echo "    Installed $ICONS_DEST/$icon_set"
 done
 
+echo "==> Installing Lucent Folders GTK icon theme..."
+# Lucent Folders: original GTK folder icon theme (inherits Adwaita for everything else).
+GTK_ICONS_DEST="${XDG_DATA_HOME:-$HOME/.local/share}/icons/lucent-folders"
+if [[ -d "$HERE/icons-gtk/lucent-folders" ]]; then
+  mkdir -p "$(dirname "$GTK_ICONS_DEST")"
+  rm -rf "${GTK_ICONS_DEST:?}"
+  cp -r "$HERE/icons-gtk/lucent-folders" "$GTK_ICONS_DEST"
+  if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$GTK_ICONS_DEST" >/dev/null 2>&1 || true
+  fi
+  echo "    Installed Lucent Folders GTK icon theme: $GTK_ICONS_DEST"
+fi
+
 echo "==> Installing Lucent helpers..."
 install -m 755 "$HERE/app/lucent-auto-theme" "$BIN_DEST/lucent-auto-theme"
 SHARE_DEST="${XDG_DATA_HOME:-$HOME/.local/share}/lucent"
@@ -143,13 +156,12 @@ optional_pkg_installed() {
   case "$pkg" in
     inter-font) fc_has_family '^Inter$' ;;
     ttf-jetbrains-mono-nerd) fc_has_family '^JetBrainsMono Nerd Font$' ;;
-    bibata-cursor-theme) [[ -d /usr/share/icons/Bibata-Modern-Classic || -d /usr/share/icons/Bibata-Modern-Ice ]] ;;
     sushi) command -v sushi >/dev/null 2>&1 ;;
     *) return 1 ;;
   esac
 }
 missing_pkgs=()
-for pkg in inter-font ttf-jetbrains-mono-nerd bibata-cursor-theme sushi; do
+for pkg in inter-font ttf-jetbrains-mono-nerd sushi; do
   optional_pkg_installed "$pkg" || missing_pkgs+=("$pkg")
 done
 if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
@@ -168,7 +180,12 @@ if [[ ${#missing_pkgs[@]} -gt 0 ]]; then
     echo "          Add them with: sudo pacman -S --needed ${missing_pkgs[*]}   (or re-run ./install.sh --install-deps)"
   fi
 else
-  echo "    [ok] Optional packages present (Inter, JetBrains Mono, Bibata cursor, sushi)"
+  echo "    [ok] Optional packages present (Inter, JetBrains Mono, sushi)"
+fi
+# The Bibata cursor theme is AUR-only, so it is never passed to pacman.
+if [[ ! -d /usr/share/icons/Bibata-Modern-Classic && ! -d /usr/share/icons/Bibata-Modern-Ice && ! -d "$HOME/.local/share/icons/Bibata-Modern-Classic" && ! -d "$HOME/.icons/Bibata-Modern-Classic" ]] \
+   && ! { command -v pacman >/dev/null 2>&1 && pacman -Qq bibata-cursor-theme >/dev/null 2>&1; }; then
+  echo "    Optional AUR cursor: yay -S bibata-cursor-theme"
 fi
 
 echo "==> Installing Lucent window tools..."
@@ -273,6 +290,13 @@ elif command -v omarchy >/dev/null 2>&1; then
   run_step "Dock position: bottom" omarchy dock position bottom
   run_step "Dock visibility: always" omarchy dock visibility always
   run_step "Dock background: glassy" omarchy dock background glassy
+fi
+
+# Lucent Folders follows the active theme; the theme-set hook keeps it selected
+# while a Lucent theme is active (Omarchy itself always selects Adwaita).
+if [[ -x $HOOK_DIR/lucent-gtk ]]; then
+  "$HOOK_DIR/lucent-gtk" >/dev/null 2>&1 || true
+  echo "    [ok] Lucent Folders GTK icon theme follows the active theme"
 fi
 
 # GTK polish follows the theme that is active now; the theme-set hook keeps it in sync.

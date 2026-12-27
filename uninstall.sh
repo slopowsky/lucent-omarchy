@@ -100,6 +100,31 @@ ICON_APP_DEST="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
 
 rm -rf "${THEMES_DEST:?}/lucent-dark" "${THEMES_DEST:?}/lucent-light"
 rm -rf "${ICONS_DEST:?}/lucent" "${ICONS_DEST:?}/lucent-glass"
+
+# Lucent Folders GTK icon theme: remove it and hand GTK/Qt back to Adwaita if it was selected.
+GTK_ICONS_DEST="${XDG_DATA_HOME:-$HOME/.local/share}/icons/lucent-folders"
+rm -rf "${GTK_ICONS_DEST:?}"
+if command -v gsettings >/dev/null 2>&1 && [[ -n ${DBUS_SESSION_BUS_ADDRESS:-} ]]; then
+  if [[ $(gsettings get org.gnome.desktop.interface icon-theme 2>/dev/null) == "'lucent-folders'" ]]; then
+    gsettings set org.gnome.desktop.interface icon-theme "Adwaita" >/dev/null 2>&1 || true
+  fi
+fi
+if command -v python3 >/dev/null 2>&1; then
+  python3 - "$CONFIG_HOME/qtengine/config.json" <<'PY' 2>/dev/null || true
+import json, os, sys
+path = sys.argv[1]
+if os.path.isfile(path):
+    real = os.path.realpath(path)
+    with open(real, encoding="utf-8") as f:
+        data = json.load(f)
+    theme = data.get("theme")
+    if isinstance(theme, dict) and theme.get("iconTheme") == "lucent-folders":
+        theme["iconTheme"] = "Adwaita"
+        with open(real, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2)
+            f.write("\n")
+PY
+fi
 rm -f "$BIN_DEST/lucent-settings" "$BIN_DEST/lucent-auto-theme" "$BIN_DEST/lucent-apply-gtk" "$BIN_DEST/lucent-gestures" \
   "$BIN_DEST/lucent-snap" "$BIN_DEST/lucent-edge-snap" "$BIN_DEST/lucent-cycle-app" "$BIN_DEST/lucent-show-desktop" \
   "$BIN_DEST/lucent-emoji" "$BIN_DEST/lucent-window-tools"
