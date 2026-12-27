@@ -1,0 +1,140 @@
+#!/usr/bin/env bash
+# lucent-apply-folio-font: draw the Files app (folio) in Inter, leaving terminals alone.
+# Original Lucent code, MIT License, Copyright (c) 2026 Slopowsky.
+#
+# Files (folio, Qt/QML) ignores the shell's [font] family and asks Qt for the
+# monospace system font. A fontconfig rule limited to the program name "folio"
+# and the family "monospace" puts Inter in front for that app only, so kitty,
+# alacritty, ghostty, foot and other terminals keep the user's monospace font.
+#
+# The rule lives in a marked block at the end of ~/.config/fontconfig/fonts.conf,
+# the file "omarchy font set" rewrites:
+#
+#   <!-- LUCENT-FOLIO-FONT-START -->
+#   ...
+#   <!-- LUCENT-FOLIO-FONT-END -->
+#
+# Usage:
+#   lucent-apply-folio-font            add or refresh the block (idempotent)
+#   lucent-apply-folio-font --remove   remove only the block
+#   lucent-apply-folio-font status     print "applied" or "not applied"
+#
+# A font-set hook (~/.config/omarchy/hooks/font-set.d/99-lucent-folio-font) runs
+# this helper again whenever "omarchy font set" rewrites fonts.conf.
+set -euo pipefail
+
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig"
+CONF="$CONF_DIR/fonts.conf"
+START="<!-- LUCENT-FOLIO-FONT-START -->"
+END="<!-- LUCENT-FOLIO-FONT-END -->"
+
+action="apply"
+case "${1:-}" in
+  "") ;;
+  --remove|remove) action="remove" ;;
+  status) action="status" ;;
+  -h|--help) sed -n '2,20p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'; exit 0 ;;
+  *) echo "lucent-apply-folio-font: unknown option '$1'" >&2; exit 1 ;;
+esac
+
+has_block() { [[ -f $CONF ]] && grep -qF -- "$START" "$CONF"; }
+
+if [[ $action == status ]]; then
+  if has_block; then echo applied; else echo "not applied"; fi
+  exit 0
+fi
+
+refresh_cache() {
+  command -v fc-cache >/dev/null 2>&1 && fc-cache -f >/dev/null 2>&1 || true
+}
+
+if [[ $action == remove ]]; then
+  if has_block; then
+    # Follow a symlinked fonts.conf so the link itself stays in place.
+    real="$(readlink -f "$CONF")"
+    tmp="$(mktemp "${real}.lucent.XXXXXX")"
+    awk -v s="$START" -v e="$END" '
+      index($0, s) { skip = 1; next }
+      index($0, e) { skip = 0; next }
+      !skip { print }
+    ' "$real" >"$tmp"
+    chmod --reference="$real" "$tmp" 2>/dev/null || true
+    cat "$tmp" >"$real"
+    rm -f "$tmp"
+    refresh_cache
+  fi
+  exit 0
+fi
+
+mkdir -p "$CONF_DIR"
+if [[ ! -e $CONF ]]; then
+  cat >"$CONF" <<'XML'
+<?xml version="1.0"?>
+<!DOCTYPE fontconfig SYSTEM "fonts.dtd">
+<fontconfig>
+</fontconfig>
+XML
+fi
+
+real="$(readlink -f "$CONF")"
+tmp="$(mktemp "${real}.lucent.XXXXXX")"
+trap 'rm -f "$tmp"' EXIT
+
+# Drop any earlier block, then insert the current block right before the last
+# </fontconfig>. Everything else in the file is kept byte for byte.
+awk -v s="$START" -v e="$END" '
+  index($0, s) { skip = 1; next }
+  index($0, e) { skip = 0; next }
+  !skip { lines[++n] = $0 }
+  END {
+    last = 0
+    for (i = 1; i <= n; i++) if (lines[i] ~ /<\/fontconfig>/) last = i
+    if (last == 0) {
+      # No closing tag: keep a declaration or doctype, and wrap the rest in <fontconfig>.
+      head = 0
+      for (i = 1; i <= n; i++) {
+        if (lines[i] ~ /^[[:space:]]*<\?xml/ || lines[i] ~ /^[[:space:]]*<!DOCTYPE/ || lines[i] ~ /^[[:space:]]*$/) head = i
+        else break
+      }
+      for (i = 1; i <= head; i++) print lines[i]
+      opened = 0
+      for (i = head + 1; i <= n; i++) if (lines[i] ~ /<fontconfig([[:space:]>])/) opened = 1
+      if (!opened) print "<fontconfig>"
+      for (i = head + 1; i <= n; i++) print lines[i]
+      print block()
+      print "</fontconfig>"
+      exit
+    }
+    for (i = 1; i <= n; i++) {
+      if (i == last) {
+        before = lines[i]
+        sub(/<\/fontconfig>.*$/, "", before)
+        after = lines[i]
+        sub(/^.*<\/fontconfig>/, "", after)
+        if (before ~ /[^[:space:]]/) print before
+        print block()
+        print "</fontconfig>" after
+      } else {
+        print lines[i]
+      }
+    }
+  }
+  function block() {
+    return "  " s "\n" \
+      "  <!-- Files (folio) asks Qt for the monospace system font; give only that app Inter. -->\n" \
+      "  <match target=\"pattern\">\n" \
+      "    <test name=\"prgname\"><string>folio</string></test>\n" \
+      "    <test name=\"family\"><string>monospace</string></test>\n" \
+      "    <edit name=\"family\" mode=\"prepend_first\" binding=\"strong\"><string>Inter</string></edit>\n" \
+      "  </match>\n" \
+      "  " e
+  }
+' "$real" >"$tmp"
+
+if cmp -s "$tmp" "$real"; then
+  exit 0
+fi
+chmod --reference="$real" "$tmp" 2>/dev/null || true
+cat "$tmp" >"$real"
+refresh_cache
+exit 0

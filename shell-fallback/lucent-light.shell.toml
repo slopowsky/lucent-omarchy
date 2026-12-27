@@ -49,9 +49,9 @@ scale = 1.05
 scale-with-font = true
 
 [font]
-# Family comes from fontconfig (assets/fontconfig/99-lucent-fonts.conf): the shell draws
-# its text in the monospace family, which Lucent points at JetBrains Mono. Inter is the
-# sans-serif UI font for GTK, Qt and browser apps. Omarchy's [font] section has no family key.
+# Inter for the shell's own lettering: the top bar, popovers, menus and notifications.
+# Omarchy 4.6 reads family from [font] for the shell only, so the terminal font is unchanged.
+family = "Inter"
 base-size = 12
 
 [popups]

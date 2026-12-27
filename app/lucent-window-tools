@@ -12,7 +12,13 @@
 # restart-daemon  stop lucent-edge-snap and start it again (picks up an updated helper).
 # stop-daemon   stop lucent-edge-snap.
 #
-# Usage: lucent-window-tools enable|disable|status|start-daemon|stop-daemon|restart-daemon [--no-reload]
+# buttons-left    put the titlebar close, maximize and minimize buttons on the left
+#                 of floating windows (a marked block at the end of bindings.lua).
+# buttons-right   remove that block, so the buttons are back on the right, and
+#                 record the choice in ~/.local/share/lucent/buttons-right.
+# buttons-status  print "left" or "right".
+#
+# Usage: lucent-window-tools enable|disable|status|start-daemon|stop-daemon|restart-daemon|buttons-left|buttons-right|buttons-status [--no-reload]
 set -euo pipefail
 
 CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
@@ -23,6 +29,9 @@ BINDINGS_LUA="$HYPR_DIR/bindings.lua"
 MODULE="$HYPR_DIR/lucent-bindings.lua"
 PID_FILE="$RUNTIME/lucent-edge-snap.pid"
 OPT_OUT="$DATA_HOME/lucent/window-tools.disabled"
+BUTTONS_RIGHT="$DATA_HOME/lucent/buttons-right"
+BUTTONS_BEGIN="-- LUCENT-TITLEBAR-BUTTONS-START"
+BUTTONS_END="-- LUCENT-TITLEBAR-BUTTONS-END"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BEGIN="-- BEGIN LUCENT WINDOW TOOLS (managed by lucent-window-tools; removed by uninstall.sh)"
 END="-- END LUCENT WINDOW TOOLS"
@@ -55,6 +64,24 @@ remove_block() {
   is_enabled || return 0
   tmp="$(mktemp "${BINDINGS_LUA}.lucent.XXXXXX")"
   awk -v b="$BEGIN" -v e="$END" '
+    index($0, b) { skip = 1; next }
+    index($0, e) { skip = 0; next }
+    !skip { print }
+  ' "$BINDINGS_LUA" >"$tmp"
+  cat "$tmp" >"$BINDINGS_LUA"
+  rm -f "$tmp"
+}
+
+
+buttons_left_enabled() {
+  [[ -f $BINDINGS_LUA ]] && grep -qF -- "$BUTTONS_BEGIN" "$BINDINGS_LUA"
+}
+
+remove_buttons_block() {
+  local tmp
+  buttons_left_enabled || return 0
+  tmp="$(mktemp "${BINDINGS_LUA}.lucent.XXXXXX")"
+  awk -v b="$BUTTONS_BEGIN" -v e="$BUTTONS_END" '
     index($0, b) { skip = 1; next }
     index($0, e) { skip = 0; next }
     !skip { print }
@@ -120,6 +147,7 @@ RELOAD=1
 for arg in "$@"; do
   case "$arg" in
     enable|disable|status|start-daemon|stop-daemon|restart-daemon) action="$arg" ;;
+    buttons-left|buttons-right|buttons-status) action="$arg" ;;
     --no-reload) RELOAD=0 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "Unknown option '$arg'." >&2; usage >&2; exit 1 ;;
@@ -182,5 +210,40 @@ LUA
     ;;
   restart-daemon)
     restart_daemon
+    ;;
+  buttons-status)
+    if buttons_left_enabled; then echo left; else echo right; fi
+    ;;
+  buttons-left)
+    mkdir -p "$HYPR_DIR"
+    [[ -e $BINDINGS_LUA ]] || printf '%s\n' "-- Personal keybinding overrides (created by lucent-window-tools)." >"$BINDINGS_LUA"
+    # Rewrite the block so an older copy is replaced by the current one.
+    if buttons_left_enabled; then
+      remove_buttons_block
+    else
+      cp -p "$BINDINGS_LUA" "$BINDINGS_LUA.lucent-backup"
+    fi
+    if [[ -s $BINDINGS_LUA && -n $(tail -c 1 "$BINDINGS_LUA") ]]; then printf '\n' >>"$BINDINGS_LUA"; fi
+    cat >>"$BINDINGS_LUA" <<LUA
+
+$BUTTONS_BEGIN
+if hl and hl.plugin and hl.plugin.hyprbars then
+  hl.config({ plugin = { hyprbars = { bar_buttons_alignment = "left" } } })
+end
+$BUTTONS_END
+LUA
+    rm -f "$BUTTONS_RIGHT"
+    reload
+    echo left
+    ;;
+  buttons-right)
+    if buttons_left_enabled; then
+      cp -p "$BINDINGS_LUA" "$BINDINGS_LUA.lucent-backup"
+      remove_buttons_block
+    fi
+    mkdir -p "$(dirname "$BUTTONS_RIGHT")"
+    : >"$BUTTONS_RIGHT"
+    reload
+    echo right
     ;;
 esac

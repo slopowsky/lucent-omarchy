@@ -415,6 +415,14 @@ def helper_status(name: str) -> bool:
     return rc == 0 and out.strip().splitlines()[-1:] == ["enabled"]
 
 
+def buttons_left_status() -> bool:
+    exe = helper_binary("lucent-window-tools")
+    if not exe:
+        return False
+    rc, out, _ = run_cmd([exe, "buttons-status"], timeout=5.0)
+    return rc == 0 and out.strip().splitlines()[-1:] == ["left"]
+
+
 def set_helper(name: str, enable: bool) -> tuple[bool, str]:
     exe = helper_binary(name)
     if not exe:
@@ -629,6 +637,7 @@ def collect_state() -> dict:
         "auto_appearance": read_auto_config(),
         "familiar_shortcuts": shortcuts_enabled(),
         "window_tools": helper_status("lucent-window-tools"),
+        "buttons_left": buttons_left_status(),
         "gestures": helper_status("lucent-gestures"),
         "boot": boot_status(),
         "glass": glass_state(),
@@ -753,6 +762,16 @@ def handle_action(payload: dict) -> tuple[bool, str, list[str]]:
         if not ok:
             return (False, err, warnings)
         return (True, "Window Snapping & Edge-Drag on" if enabled else "Window Snapping & Edge-Drag off", warnings)
+
+    if action == "set_buttons_left":
+        enabled = bool(payload.get("enabled"))
+        exe = helper_binary("lucent-window-tools")
+        if not exe:
+            return (False, "lucent-window-tools is missing; re-run ./install.sh", warnings)
+        rc, out, err = run_cmd([exe, "buttons-left" if enabled else "buttons-right"], timeout=15.0)
+        if rc != 0:
+            return (False, (err or out).strip() or "Could not change the titlebar buttons", warnings)
+        return (True, "Window buttons on the left" if enabled else "Window buttons on the right", warnings)
 
     if action == "set_gestures":
         enabled = bool(payload.get("enabled"))
@@ -1459,6 +1478,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
             <div class="row-text"><span class="row-label">Touchpad Gestures &amp; Natural Scroll</span><span class="row-caption">Natural scrolling and live 3-finger workspace swipes</span></div>
             <button class="switch" id="toggle-gestures" type="button" role="switch" aria-checked="false" aria-label="Touchpad Gestures &amp; Natural Scroll"></button>
           </div>
+          <div class="row">
+            <div class="row-text"><span class="row-label">Window Buttons on Left</span><span class="row-caption">Align titlebar close, maximize, and minimize buttons to the left across floating windows.</span></div>
+            <button class="switch" id="toggle-buttons-left" type="button" role="switch" aria-checked="false" aria-label="Window Buttons on Left"></button>
+          </div>
         </div>
         <p class="footnote">Window Snapping is on by default: Ctrl + Alt + arrows for halves, Ctrl + Alt + U / I / J / K for quarters, Ctrl + Alt + Return to maximize, Super + ` (backtick) to cycle windows of the same app, Super + Alt + D to show the desktop, and Super + Ctrl + Space for the emoji picker. Touchpad Gestures are optional and off by default; when on, a 4-finger spread or pinch also shows the desktop.</p>
       </section>
@@ -1607,6 +1630,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     document.getElementById("toggle-shortcuts").setAttribute("aria-checked", s.familiar_shortcuts ? "true" : "false");
     document.getElementById("toggle-window-tools").setAttribute("aria-checked", s.window_tools ? "true" : "false");
     document.getElementById("toggle-gestures").setAttribute("aria-checked", s.gestures ? "true" : "false");
+    document.getElementById("toggle-buttons-left").setAttribute("aria-checked", s.buttons_left ? "true" : "false");
 
     var boot = s.boot || {};
     var bootEl = document.getElementById("boot-state");
@@ -1771,7 +1795,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   ["auto-light", "auto-dark"].forEach(function(id) {
     document.getElementById(id).addEventListener("change", function() { if (autoEnabled()) sendAuto(true); });
   });
-  [["toggle-window-tools", "set_window_tools"], ["toggle-gestures", "set_gestures"]].forEach(function(pair) {
+  [["toggle-window-tools", "set_window_tools"], ["toggle-gestures", "set_gestures"], ["toggle-buttons-left", "set_buttons_left"]].forEach(function(pair) {
     document.getElementById(pair[0]).addEventListener("click", function() {
       var on = document.getElementById(pair[0]).getAttribute("aria-checked") === "true";
       var payload = { action: pair[1], enabled: !on };

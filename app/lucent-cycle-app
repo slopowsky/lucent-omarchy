@@ -26,6 +26,48 @@ def hyprctl(*args, timeout=4.0):
     return proc.stdout if proc.returncode == 0 else None
 
 
+# Omarchy 4.6 configures Hyprland in Lua: "hyprctl dispatch X" runs
+# "return hl.dispatch(X)" and expects a Lua dispatcher object, so the classic
+# dispatcher names fail there ("error: ...", exit status 7). Classic Hyprland, in
+# turn, does not understand the Lua form. Try the Lua dispatchers first and fall
+# back to the classic syntax when that call fails.
+def _run(*args, timeout=4.0):
+    exe = shutil.which("hyprctl")
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def dispatch_succeeded(proc):
+    """hyprctl can exit 0 while printing an error, so check the output too."""
+    if proc is None or proc.returncode != 0:
+        return False
+    for stream in (proc.stdout or "", proc.stderr or ""):
+        for line in stream.splitlines():
+            text = line.strip().lower()
+            if text.startswith("error") or "error:" in text:
+                return False
+    return True
+
+
+def dispatch(lua_cmds, legacy_cmds):
+    """Run dispatcher commands (Lua forms first, classic forms as fallback)."""
+    if isinstance(lua_cmds, str):
+        lua_cmds, legacy_cmds = [lua_cmds], [legacy_cmds]
+
+    def call(cmds):
+        if len(cmds) == 1:
+            return _run("dispatch", cmds[0])
+        return _run("--batch", "; ".join("dispatch " + c for c in cmds))
+
+    if dispatch_succeeded(call(lua_cmds)):
+        return True
+    return dispatch_succeeded(call(legacy_cmds))
+
+
 def hyprctl_json(*args):
     out = hyprctl(*args, "-j")
     if out is None:
@@ -105,8 +147,16 @@ def main(argv):
     target = choose(active, clients, direction)
     if not target:
         return 0
-    hyprctl("dispatch", "focuswindow", f"address:{target}")
-    hyprctl("dispatch", "alterzorder", "top", f"address:{target}")
+    dispatch(
+        [
+            f'hl.dsp.focus({{ window = "address:{target}" }})',
+            f'hl.dsp.window.alter_zorder({{ mode = "top", window = "address:{target}" }})',
+        ],
+        [
+            f"focuswindow address:{target}",
+            f"alterzorder top,address:{target}",
+        ],
+    )
     return 0
 
 

@@ -51,8 +51,14 @@ fi
 rm -f "$CONFIG_HOME/lucent/glass.json" "$CONFIG_HOME/hypr/lucent-glass.lua"
 rmdir "$CONFIG_HOME/lucent" 2>/dev/null || true
 
-# Typography: Lucent fontconfig file only.
+# Typography: Lucent fontconfig file, the Files (folio) font rule and its font-set hook.
 rm -f "$CONFIG_HOME/fontconfig/conf.d/99-lucent-fonts.conf"
+FOLIO_FONT_HELPER="$HOME/.local/bin/lucent-apply-folio-font"
+[[ -x $FOLIO_FONT_HELPER ]] || FOLIO_FONT_HELPER="$HERE/app/lucent-apply-folio-font"
+if [[ -x $FOLIO_FONT_HELPER ]]; then
+  "$FOLIO_FONT_HELPER" --remove >/dev/null 2>&1 || true
+fi
+rm -f "$CONFIG_HOME/omarchy/hooks/font-set.d/99-lucent-folio-font" "$HOME/.local/bin/lucent-apply-folio-font"
 if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi
 
 # GTK polish: strip only the marked Lucent block, and remove the theme-set hook.
@@ -69,6 +75,18 @@ WINDOW_TOOLS_HELPER="$HOME/.local/bin/lucent-window-tools"
 if [[ -x $WINDOW_TOOLS_HELPER ]]; then
   "$WINDOW_TOOLS_HELPER" disable --no-reload >/dev/null 2>&1 || true
   "$WINDOW_TOOLS_HELPER" stop-daemon >/dev/null 2>&1 || true
+fi
+# Titlebar buttons: remove only the marked left-alignment block.
+BINDINGS_BUTTONS="$CONFIG_HOME/hypr/bindings.lua"
+if [[ -f $BINDINGS_BUTTONS ]] && grep -qF -- "-- LUCENT-TITLEBAR-BUTTONS-START" "$BINDINGS_BUTTONS"; then
+  tmp="$(mktemp "${BINDINGS_BUTTONS}.lucent.XXXXXX")"
+  awk '
+    index($0, "-- LUCENT-TITLEBAR-BUTTONS-START") { skip = 1; next }
+    index($0, "-- LUCENT-TITLEBAR-BUTTONS-END") { skip = 0; next }
+    !skip { print }
+  ' "$BINDINGS_BUTTONS" >"$tmp"
+  cat "$tmp" >"$BINDINGS_BUTTONS"
+  rm -f "$tmp"
 fi
 rm -f "$CONFIG_HOME/hypr/lucent-bindings.lua" "${XDG_RUNTIME_DIR:-/tmp}/lucent-edge-snap.pid"   "${XDG_RUNTIME_DIR:-/tmp}/lucent-edge-snap-geom.json" /tmp/lucent-snap-state.json /tmp/lucent-desktop-state.json
 

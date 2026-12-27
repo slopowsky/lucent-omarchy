@@ -1,0 +1,12 @@
+#!/bin/bash
+# Lucent Files font: "omarchy font set" rewrites ~/.config/fontconfig/fonts.conf
+# from scratch, which drops the marked rule that draws Files (folio) in Inter.
+# Omarchy runs font-set hooks afterwards, so this hook puts the rule back.
+# Installed by ./install.sh and removed by ./uninstall.sh.
+for lucent_folio_font in "$HOME/.local/bin/lucent-apply-folio-font" "$(command -v lucent-apply-folio-font 2>/dev/null)"; do
+  if [[ -n $lucent_folio_font && -x $lucent_folio_font ]]; then
+    "$lucent_folio_font" >/dev/null 2>&1 || true
+    break
+  fi
+done
+exit 0

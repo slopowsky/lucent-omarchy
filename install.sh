@@ -7,7 +7,8 @@
 #
 #   - Shell surfaces synced as per-section overrides so new upstream keys survive
 #   - Optional boot splash & login emblem (--with-boot, asks for sudo)
-#   - Inter / JetBrains Mono typography via fontconfig, GTK 3/4 polish, optional packages (--install-deps)
+#   - Inter interface typography (shell, popovers and Files) via fontconfig and shell.toml, GTK 3/4 polish, optional packages (--install-deps)
+#   - Titlebar window buttons on the left by default (toggle in Lucent Settings)
 #   - Window Snapping & Edge-Drag, same-app cycling, show desktop and emoji picker shortcut (on by default)
 #
 # Usage: ./install.sh [lucent-dark|lucent-light] [--tiling] [--icons lucent|lucent-glass] [--no-apply] [--with-boot] [--install-deps]
@@ -133,6 +134,18 @@ install -m 644 "$HERE/assets/hypr/lucent-input.lua" "$SHARE_DEST/lucent-input.lu
 FONTCONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig/conf.d"
 mkdir -p "$FONTCONFIG_DIR"
 install -m 644 "$HERE/assets/fontconfig/99-lucent-fonts.conf" "$FONTCONFIG_DIR/99-lucent-fonts.conf"
+# Files (folio) draws its text in the monospace system font; a rule limited to that
+# app gives it Inter. The font-set hook puts the rule back whenever
+# "omarchy font set" rewrites ~/.config/fontconfig/fonts.conf.
+install -m 755 "$HERE/app/lucent-apply-folio-font" "$BIN_DEST/lucent-apply-folio-font"
+FONT_HOOK_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/hooks/font-set.d"
+mkdir -p "$FONT_HOOK_DIR"
+install -m 755 "$HERE/assets/hooks/font-set.d/99-lucent-folio-font" "$FONT_HOOK_DIR/99-lucent-folio-font"
+if "$BIN_DEST/lucent-apply-folio-font" >/dev/null 2>&1; then
+  echo "    [ok] Files (folio) uses Inter; terminals keep the monospace font"
+else
+  echo "    [skip] Files font rule not applied"
+fi
 if command -v fc-cache >/dev/null 2>&1; then fc-cache -f >/dev/null 2>&1 || true; fi
 HOOK_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/hooks/theme-set.d"
 mkdir -p "$HOOK_DIR"
@@ -204,6 +217,15 @@ else
   echo "    [skip] Window Snapping & Edge-Drag not enabled"
 fi
 echo "    Touchpad Gestures & Natural Scroll stay opt-in (lucent-gestures enable)"
+# Titlebar buttons on the left by default. Someone who moved them back to the
+# right in Lucent Settings keeps them on the right when re-installing or updating.
+if [[ -f $SHARE_DEST/buttons-right ]]; then
+  echo "    [keep] Window buttons stay on the right (moved back earlier)"
+elif "$BIN_DEST/lucent-window-tools" buttons-left --no-reload >/dev/null 2>&1; then
+  echo "    [ok] Window Buttons on Left enabled (toggle it in Lucent Settings)"
+else
+  echo "    [skip] Window buttons not moved"
+fi
 
 echo "==> Installing Lucent Settings GUI..."
 install -m 755 "$HERE/app/lucent-settings" "$BIN_DEST/lucent-settings"
@@ -299,11 +321,10 @@ if [[ -x $HOOK_DIR/lucent-gtk ]]; then
   echo "    [ok] Lucent Folders GTK icon theme follows the active theme"
 fi
 
-# Switch Omarchy shell & terminal monospace font to IBM Plex Mono Nerd Font when installed.
-if command -v omarchy-font-set >/dev/null 2>&1 && fc-list : family 2>/dev/null | grep -Fqi "BlexMono Nerd Font"; then
-  if omarchy-font-set "BlexMono Nerd Font" >/dev/null 2>&1; then
-    echo "    [ok] Shell & terminal font: BlexMono Nerd Font (IBM Plex Mono)"
-  fi
+# The terminal font is the user's choice and is never changed here. The shell and
+# Files use Inter through the theme's [font] family and the folio fontconfig rule.
+if [[ -x $BIN_DEST/lucent-apply-folio-font ]]; then
+  "$BIN_DEST/lucent-apply-folio-font" >/dev/null 2>&1 || true
 fi
 
 # GTK polish follows the theme that is active now; the theme-set hook keeps it in sync.

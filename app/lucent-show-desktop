@@ -31,6 +31,48 @@ def hyprctl(*args, timeout=4.0):
     return proc.stdout if proc.returncode == 0 else None
 
 
+# Omarchy 4.6 configures Hyprland in Lua: "hyprctl dispatch X" runs
+# "return hl.dispatch(X)" and expects a Lua dispatcher object, so the classic
+# dispatcher names fail there ("error: ...", exit status 7). Classic Hyprland, in
+# turn, does not understand the Lua form. Try the Lua dispatchers first and fall
+# back to the classic syntax when that call fails.
+def _run(*args, timeout=4.0):
+    exe = shutil.which("hyprctl")
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def dispatch_succeeded(proc):
+    """hyprctl can exit 0 while printing an error, so check the output too."""
+    if proc is None or proc.returncode != 0:
+        return False
+    for stream in (proc.stdout or "", proc.stderr or ""):
+        for line in stream.splitlines():
+            text = line.strip().lower()
+            if text.startswith("error") or "error:" in text:
+                return False
+    return True
+
+
+def dispatch(lua_cmds, legacy_cmds):
+    """Run dispatcher commands (Lua forms first, classic forms as fallback)."""
+    if isinstance(lua_cmds, str):
+        lua_cmds, legacy_cmds = [lua_cmds], [legacy_cmds]
+
+    def call(cmds):
+        if len(cmds) == 1:
+            return _run("dispatch", cmds[0])
+        return _run("--batch", "; ".join("dispatch " + c for c in cmds))
+
+    if dispatch_succeeded(call(lua_cmds)):
+        return True
+    return dispatch_succeeded(call(legacy_cmds))
+
+
 def hyprctl_json(*args):
     out = hyprctl(*args, "-j")
     if out is None:
@@ -61,6 +103,10 @@ def save_state(state):
         pass
 
 
+def move_lua(workspace, address):
+    return f'hl.dsp.window.move({{ workspace = "{workspace}", follow = false, window = "address:{address}" }})'
+
+
 def ws_info(client):
     ws = client.get("workspace")
     if isinstance(ws, dict):
@@ -87,15 +133,17 @@ def parked_windows(state, clients):
 
 
 def restore(state, clients):
-    batch = []
+    lua, legacy = [], []
     for item in parked_windows(state, clients):
         target = workspace_target(item.get("workspace_id"), str(item.get("workspace_name", "")))
-        batch.append(f"dispatch movetoworkspacesilent {target},address:{item['address']}")
+        lua.append(move_lua(target, item["address"]))
+        legacy.append(f"movetoworkspacesilent {target},address:{item['address']}")
     focus = state.get("focus")
     if focus and any(str(c.get("address")) == focus for c in clients):
-        batch.append(f"dispatch focuswindow address:{focus}")
-    if batch:
-        hyprctl("--batch", "; ".join(batch))
+        lua.append(f'hl.dsp.focus({{ window = "address:{focus}" }})')
+        legacy.append(f"focuswindow address:{focus}")
+    if lua:
+        dispatch(lua, legacy)
     try:
         os.unlink(STATE_PATH)
     except OSError:
@@ -121,8 +169,10 @@ def hide(clients, active_ws):
         return
     active = hyprctl_json("activewindow")
     focus = str(active.get("address")) if isinstance(active, dict) and active.get("address") else None
-    batch = [f"dispatch movetoworkspacesilent {PARK},address:{w['address']}" for w in windows]
-    hyprctl("--batch", "; ".join(batch))
+    dispatch(
+        [move_lua(PARK, w["address"]) for w in windows],
+        [f"movetoworkspacesilent {PARK},address:{w['address']}" for w in windows],
+    )
     save_state({"workspace_id": active_ws, "windows": windows, "focus": focus})
 
 

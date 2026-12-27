@@ -50,6 +50,50 @@ def hyprctl(*args, timeout=4.0):
     return proc.stdout
 
 
+# Hyprland dispatchers. Omarchy 4.6 configures Hyprland in Lua: "hyprctl dispatch X"
+# runs "return hl.dispatch(X)" and expects a Lua dispatcher object, so the classic
+# dispatcher names fail there ("error: ...", exit status 7). Classic Hyprland, in
+# turn, does not understand the Lua form. Each action tries the Lua dispatcher
+# first and falls back to the classic syntax when that call fails.
+
+
+def _run(*args, timeout=4.0):
+    exe = shutil.which("hyprctl")
+    if not exe:
+        return None
+    try:
+        return subprocess.run([exe, *args], capture_output=True, text=True, timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+
+
+def dispatch_succeeded(proc):
+    """hyprctl can exit 0 while printing an error, so check the output too."""
+    if proc is None or proc.returncode != 0:
+        return False
+    for stream in (proc.stdout or "", proc.stderr or ""):
+        for line in stream.splitlines():
+            text = line.strip().lower()
+            if text.startswith("error") or "error:" in text:
+                return False
+    return True
+
+
+def dispatch(lua_cmds, legacy_cmds):
+    """Run dispatcher commands (Lua forms first, classic forms as fallback)."""
+    if isinstance(lua_cmds, str):
+        lua_cmds, legacy_cmds = [lua_cmds], [legacy_cmds]
+
+    def call(cmds):
+        if len(cmds) == 1:
+            return _run("dispatch", cmds[0])
+        return _run("--batch", "; ".join("dispatch " + c for c in cmds))
+
+    if dispatch_succeeded(call(lua_cmds)):
+        return True
+    return dispatch_succeeded(call(legacy_cmds))
+
+
 def hyprctl_json(*args):
     out = hyprctl(*args, "-j")
     if out is None:
@@ -161,11 +205,34 @@ def save_state(state):
 
 def place(address, box):
     x, y, w, h = box
-    batch = (
-        f"dispatch resizewindowpixel exact {w} {h},address:{address}; "
-        f"dispatch movewindowpixel exact {x} {y},address:{address}"
+    return dispatch(
+        [
+            f'hl.dsp.window.resize({{ window = "address:{address}", x = {w}, y = {h} }})',
+            f'hl.dsp.window.move({{ window = "address:{address}", x = {x}, y = {y} }})',
+        ],
+        [
+            f"resizewindowpixel exact {w} {h},address:{address}",
+            f"movewindowpixel exact {x} {y},address:{address}",
+        ],
     )
-    return hyprctl("--batch", batch) is not None
+
+
+def float_window(address):
+    return dispatch(
+        f'hl.dsp.window.float({{ window = "address:{address}", action = "on" }})',
+        f"togglefloating address:{address}",
+    )
+
+
+def leave_fullscreen(address):
+    """Take the window out of fullscreen / maximized state."""
+    for lua in (
+        f'hl.dsp.window.fullscreen_state({{ window = "address:{address}", internal = 0, client = 0 }})',
+        f'hl.dsp.window.fullscreen({{ window = "address:{address}", mode = "none" }})',
+    ):
+        if dispatch_succeeded(_run("dispatch", lua)):
+            return True
+    return dispatch_succeeded(_run("dispatch", "fullscreenstate", "0", "0"))
 
 
 def fullscreen_state(win):
@@ -211,7 +278,7 @@ def main(argv):
     if command == "restore":
         if entry and entry.get("orig"):
             if not win.get("floating", False):
-                hyprctl("dispatch", "togglefloating", f"address:{address}")
+                float_window(address)
             place(address, tuple(int(v) for v in entry["orig"]))
             state.pop(address, None)
             save_state(state)
@@ -219,12 +286,12 @@ def main(argv):
 
     # Leave fullscreen first so the window can be placed freely.
     if fullscreen_state(win):
-        hyprctl("dispatch", "fullscreenstate", "0", "0")
+        leave_fullscreen(address)
         win = find_client(address) or win
         current = window_geometry(win)
 
     if not win.get("floating", False):
-        hyprctl("dispatch", "togglefloating", f"address:{address}")
+        float_window(address)
         refreshed = find_client(address)
         if refreshed:
             win = refreshed
