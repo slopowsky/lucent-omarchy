@@ -1,0 +1,49 @@
+name: Upstream drift check
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare with the latest Omarchy release
+        id: drift
+        run: |
+          set +e
+          scripts/check-upstream.sh --ref latest --report drift-report.md
+          echo "status=$?" >> "$GITHUB_OUTPUT"
+          set -e
+
+      - name: Open or update the drift issue
+        if: steps.drift.outputs.status == '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Upstream Omarchy drift detected"
+          body_file="$(mktemp)"
+          {
+            echo "The weekly check found differences between Lucent and the latest Omarchy release."
+            echo
+            cat drift-report.md
+            echo
+            echo "Workflow run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+          } > "$body_file"
+          existing="$(gh issue list --state open --search "\"$title\" in:title" --json number,title --jq ".[] | select(.title == \"$title\") | .number" | head -n 1)"
+          if [ -n "$existing" ]; then
+            gh issue edit "$existing" --body-file "$body_file"
+          else
+            gh issue create --title "$title" --body-file "$body_file"
+          fi
+
+      - name: Fail on checker errors
+        if: steps.drift.outputs.status == '2'
+        run: exit 1

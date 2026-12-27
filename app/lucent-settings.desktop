@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Lucent Settings
+GenericName=Theme Control Center
+Comment=Configure Lucent theme, icons, floating windows, glass effects, dock, and wallpapers
+Exec=lucent-settings
+Icon=lucent-settings
+Terminal=false
+Categories=Settings;DesktopSettings;
+Keywords=lucent;theme;icons;glass;dock;floating;omarchy;appearance;
+StartupWMClass=lucent-settings
