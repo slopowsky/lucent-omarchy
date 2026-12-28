@@ -6,7 +6,7 @@
 #   - Floating windows mode enabled by default (pass --tiling to keep tiling)
 #
 #   - Shell surfaces synced as per-section overrides so new upstream keys survive
-#   - Optional boot splash & login emblem (--with-boot, asks for sudo)
+#   - --with-boot is kept for compatibility; Lucent no longer replaces Omarchy system screen files
 #   - Inter interface typography (shell, popovers and Files) via fontconfig and shell.toml, GTK 3/4 polish, optional packages (--install-deps)
 #   - Titlebar window buttons on the left by default (toggle in Lucent Settings)
 #   - Window Snapping & Edge-Drag, same-app cycling, show desktop and emoji picker shortcut (on by default)
@@ -119,7 +119,6 @@ install -m 755 "$HERE/scripts/lucent-glass.py" "$SHARE_DEST/scripts/lucent-glass
 install -m 644 "$HERE/shell-fallback/lucent-dark.shell.toml" "$SHARE_DEST/lucent-dark.shell.toml"
 install -m 644 "$HERE/shell-fallback/lucent-light.shell.toml" "$SHARE_DEST/lucent-light.shell.toml"
 rm -rf "$SHARE_DEST/boot"
-cp -r "$HERE/boot" "$SHARE_DEST/"
 install -m 755 "$HERE/install-boot.sh" "$SHARE_DEST/install-boot.sh"
 echo "    Installed $BIN_DEST/lucent-auto-theme and $SHARE_DEST"
 
@@ -343,10 +342,8 @@ if [[ -x $BIN_DEST/lucent-apply-gtk ]]; then
 fi
 
 if [[ "$WITH_BOOT" -eq 1 ]]; then
-  echo "==> Installing Lucent boot splash & login emblem (opt-in, needs sudo)..."
-  "$HERE/install-boot.sh" || echo "    [skip] boot emblem not installed"
-else
-  echo "    [skip] Boot splash & login emblem unchanged (opt in with ./install.sh --with-boot)"
+  echo "==> --with-boot: Lucent no longer replaces Omarchy boot, login or lock screen files (updates would overwrite them)."
+  echo "    These screens use Lucent theme colors only. To undo an earlier emblem install: ./install-boot.sh --restore"
 fi
 
 cat <<MSG
@@ -368,5 +365,5 @@ Window Snapping & Edge-Drag (on by default; toggle in Lucent Settings > Desktop 
 Optional touchpad feel (natural scrolling + live 3-finger workspace swipe):
   lucent-gestures enable | disable | status
 
-Optional boot splash & login emblem:  ./install-boot.sh   (revert: ./install-boot.sh --restore)
+Undo an earlier boot emblem install:  ./install-boot.sh --restore
 MSG

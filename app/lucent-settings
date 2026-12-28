@@ -600,14 +600,29 @@ def glass_preset(name: str) -> tuple[bool, str]:
 
 
 def boot_status() -> dict:
+    """Report whether an earlier Lucent version still replaces Omarchy screen files.
+
+    Lucent no longer installs anything here; install-boot.sh only restores.
+    """
     root = Path(os.environ.get("OMARCHY_PATH", "/usr/share/omarchy"))
-    logo = root / "default" / "splash" / "ui" / "Logo.qml"
-    if not logo.is_file():
+    ui = root / "default" / "splash" / "ui"
+    checks = [
+        (ui / "Logo.qml", "Lucent boot splash / login emblem"),
+        (ui / "Mark.qml", "Lucent boot splash / login emblem"),
+        (ui / "Splash.qml", "Lucent boot splash / login emblem"),
+        (root / "shell" / "plugins" / "lock" / "LockView.qml", "Lucent lock screen."),
+    ]
+    present = [(path, mark) for path, mark in checks if path.is_file()]
+    extras = any((ui / name).exists() for name in ("lucent-backdrop-light.jpg", "lucent-backdrop-dark.jpg", "lucent-emblem.png"))
+    if not present and not extras:
         return {"available": False, "installed": False}
-    try:
-        installed = "Lucent boot splash / login emblem" in logo.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        installed = False
+    installed = extras
+    for path, mark in present:
+        try:
+            if mark in path.read_text(encoding="utf-8", errors="ignore"):
+                installed = True
+        except OSError:
+            pass
     return {"available": True, "installed": installed}
 
 
@@ -1506,25 +1521,21 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <section class="page" data-page="system">
         <header class="page-head">
           <h1 class="page-title">System &amp; Boot</h1>
-          <p class="page-desc">Boot splash, login screen emblem and quick setup.</p>
+          <p class="page-desc">Boot splash, login screen, lock screen and quick setup.</p>
         </header>
 
-        <div class="group-label">Boot Splash &amp; Login Screen</div>
+        <div class="group-label">Boot Splash, Login &amp; Lock Screen</div>
         <div class="group">
           <div class="row">
-            <div class="row-text"><span class="row-label">Lucent Emblem</span><span class="row-caption">Replaces the logo on the boot unlock splash and greetd login screen</span></div>
+            <div class="row-text"><span class="row-label">Earlier Lucent Emblem</span><span class="row-caption">Lucent styles these screens only through its theme files, which Omarchy updates do not overwrite</span></div>
             <span class="row-value" id="boot-state"><span class="status-dot"></span>Checking&hellip;</span>
           </div>
           <div class="row cmd-row">
-            <div class="row-text"><span class="row-label">Install</span><span class="row-caption">Run from a terminal in the Lucent folder; needs administrator rights</span></div>
-            <div class="row-control"><code class="cmd">./install-boot.sh</code><button class="btn-secondary btn-copy" type="button" data-copy="./install-boot.sh">Copy</button></div>
-          </div>
-          <div class="row cmd-row">
-            <div class="row-text"><span class="row-label">Restore Default</span><span class="row-caption">Brings back the Omarchy emblem</span></div>
+            <div class="row-text"><span class="row-label">Restore Default</span><span class="row-caption">Puts back Omarchy's original files if an earlier Lucent emblem replaced them</span></div>
             <div class="row-control"><code class="cmd">./install-boot.sh --restore</code><button class="btn-secondary btn-copy" type="button" data-copy="./install-boot.sh --restore">Copy</button></div>
           </div>
         </div>
-        <p class="footnote">Omarchy 4.6 draws the boot unlock splash and the greetd login screen with one Quickshell window, colored from the active theme.</p>
+        <p class="footnote">The boot unlock screen and the login screen use Lucent's splash colors and Omarchy's own wordmark. The lock screen password field uses Lucent's frosted glass colors.</p>
 
         <div class="group-label">Quick Setup</div>
         <div class="group">
@@ -1638,7 +1649,7 @@ HTML_TEMPLATE = """<!DOCTYPE html>
     var dot = document.createElement("span");
     dot.className = "status-dot" + (boot.installed ? " on" : "");
     bootEl.appendChild(dot);
-    bootEl.appendChild(document.createTextNode(!boot.available ? "Splash not found" : (boot.installed ? "Installed" : "Omarchy default")));
+    bootEl.appendChild(document.createTextNode(!boot.available ? "Splash not found" : (boot.installed ? "Earlier emblem installed" : "Omarchy default")));
     renderGlass(s);
     renderWallpapers(s);
   }

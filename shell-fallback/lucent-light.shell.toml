@@ -126,15 +126,15 @@ scrim-alpha      = 0.35
 accent           = "#0066D6"
 
 [lock]
-background       = "#FBFBFD"
-background-alpha = 0.60
+background       = "#FFFFFF"
+background-alpha = 0.46
 text             = "#1D1D1F"
 placeholder      = "#86868B"
 text-error       = "#D70015"
-border           = "#0000001A"
+border           = "#FFFFFF"
 border-active    = "#0066D6"
 border-error     = "#D70015"
-border-alpha     = 1.0
+border-alpha     = 0.85
 selection        = "#0066D6"
 selection-alpha  = 0.45
 

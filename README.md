@@ -25,7 +25,6 @@ Install from the extracted folder or a local clone with `./install.sh`. Do not u
 ./install.sh --tiling              # Keep tiling instead of floating
 ./install.sh --icons lucent-glass  # Apply the theme-adaptive glass icon set
 ./install.sh --no-apply            # Copy files only
-./install.sh --with-boot           # Also install the boot splash & login emblem (asks for sudo)
 ./install.sh --install-deps        # Also install optional Arch packages (Inter, IBM Plex Mono Nerd Font (`BlexMono Nerd Font`), sushi)
 ```
 
@@ -44,7 +43,7 @@ Install from the extracted folder or a local clone with `./install.sh`. Do not u
   - Twenty-four paired ultrawide wallpapers: 12 static 5120×2160 `.jpg` images plus 12 seamless-loop 3440×1440 `.mp4` animated versions (six scenes per mode, each with a static and an animated version). The animated versions are natively supported by Omarchy 4.6's background switcher, and Lucent Settings switches between Static and Animated.
 - **Two icon sets** (`icons/lucent/`, `icons/lucent-glass/`): 211 pure-vector icons each, covering all 182 official Omarchy icon names, 28 common aliases and Lucent Settings.
 - **Lucent Settings** (`app/lucent-settings`): theme, icons, window mode, bar, dock, wallpapers with a Static / Animated toggle, **Auto Appearance** schedule, optional **Familiar Shortcuts**, and a **Transparency & Blur** panel with solid active windows, frosted inactive depth, and per-element opacity and blur controls.
-- **Optional boot splash & login emblem** (`boot/splash/Logo.qml`): a calm frosted-glass orb on Omarchy 4.6's Quickshell boot splash and greetd login screen.
+- **Update-safe boot, login and lock styling**: Lucent colors these screens through its theme files only and never replaces Omarchy's system screen files, so an Omarchy update cannot wipe the Lucent look.
 - **Upstream drift tooling**: `scripts/check-upstream.sh`, a weekly GitHub Action, and the bundled icon generator in `icon-src/`.
 
 ![Wallpapers](assets/wallpapers-preview.png)
@@ -88,22 +87,24 @@ Lucent Settings controls, and what backs each one:
 
 Surface opacity sliders marked *Theme* follow the active theme until you move them; double-click one to return it to the theme. `./uninstall.sh` removes the loader block, the generated file and the managed blocks.
 
-## Boot Splash & Login Screen
+## Boot Splash, Login & Lock Screen
 
-Omarchy 4.6 does not use a Plymouth theme for boot and replaced SDDM with **greetd**. The drive-unlock boot splash and the login screen are one Quickshell window (`default/splash/ui/Splash.qml`) whose emblem is `default/splash/ui/Logo.qml`. Plymouth remains only for the shutdown screen.
+Omarchy 4.6 draws the drive-unlock screen at boot with its native splash, and the greetd login screen and desktop startup cover with its own Quickshell files. The lock screen is Omarchy's `LockView.qml`. Lucent does not replace any of these system files: they live under `/usr/share/omarchy`, and an Omarchy update would overwrite them.
 
-- Colors follow the active Lucent theme automatically (`splash_background`, `splash_foreground`, `splash_accent`, `splash_error`).
-- The emblem change is opt-in and needs sudo:
+Instead, Lucent styles these screens only through theme files, which live in your theme folder and survive updates:
+
+- The boot drive-unlock screen and the login screen take Lucent's `splash_background`, `splash_foreground`, `splash_accent` and `splash_error` colors from the active theme's `colors.toml`, and show Omarchy's own wordmark.
+- The lock screen password field uses the frosted-glass `[lock]` colors in `shell.lock.toml` (a translucent field with a light glass rim). Omarchy draws the lock screen wallpaper with a fixed, heavy blur that no theme setting can change, so the wallpaper stays soft there.
+
+`install-boot.sh` is now only a restore helper for anyone who installed an earlier Lucent emblem, which replaced Omarchy's `Logo.qml`:
 
 ```bash
-./install-boot.sh            # back up Logo.qml, install the Lucent orb, rebuild boot images with omarchy-update-boot-splash
+./install-boot.sh            # show whether an earlier Lucent emblem is still installed
 ./install-boot.sh --status
-./install-boot.sh --restore  # put the original emblem back
+./install-boot.sh --restore  # put the original Omarchy files back (asks for sudo)
 ```
 
-The backup is stored in `~/.local/state/lucent/boot-backup/`. An Omarchy update that replaces `Logo.qml` restores the stock emblem; run `./install-boot.sh` again to reapply.
-
-![Boot, login and lock screens](assets/boot-login-preview.png)
+Backups from an earlier install are stored in `~/.local/state/lucent/boot-backup/`.
 
 ## Upstream Drift Checking
 
@@ -179,7 +180,7 @@ lucent-gestures enable|disable|status [--no-reload]
 ```bash
 ./uninstall.sh                  # Remove themes, icons, Lucent Settings, the auto appearance timer and Familiar Shortcuts
 ./uninstall.sh --reset-defaults # Also restore papercraft icons, dwindle layout and default transparency
-./uninstall.sh --restore-boot   # Also restore the original boot splash & login emblem (asks for sudo)
+./uninstall.sh --restore-boot   # Also restore Omarchy's original boot, login and lock screen files (asks for sudo)
 ```
 
 ## License
